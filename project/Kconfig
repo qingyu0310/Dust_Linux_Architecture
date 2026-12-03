@@ -55,7 +55,7 @@ config TRD_CHASSIS
 
 config TRD_ROS2
     bool "ROS 2 EtherCAT PDO forwarding thread"
-    default n
+    default y
     depends on TRD_ETHERCAT
     select DUST_TPC_ECAT_RX
     help

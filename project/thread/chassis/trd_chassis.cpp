@@ -2,8 +2,8 @@
  * @file trd_chassis.cpp
  * @author qingyu
  * @brief 全向轮底盘线程 —— 遥控速度 → 逆运动学 → 四轮角速度环 → 电机命令话题
- * @version 0.2
- * @date 2026-11-26
+ * @version 0.3
+ * @date 2026-12-03
  *
  * @copyright Copyright (c) 2026
  *
@@ -19,10 +19,12 @@
 #include "trd_chassis.hpp"
 #include "framework/algorithm/controller/pid/pid.hpp"
 #include "framework/topic/ecat_chassis/ecat_chassis.hpp"
+#include "framework/topic/ecat_rx/ecat_rx.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 
 namespace thread::chassis
@@ -42,8 +44,19 @@ static bool  target_valid_[kMotorCount] {};       	// 闭环切入首拍不做�
 static Subscriber<ChassisRemoteMessage>   remote_sub_   {chassis_remote_channel_};       // 遥控订阅者
 static Subscriber<ChassisFeedbackMessage> feedback_sub_ {chassis_feedback_channel_};     // 电机反馈订阅者
 
-static ChassisRemoteMessage   remote_state_   {};          		// 最近一次遥控状态 
+static ChassisRemoteMessage   remote_state_   {};          		// 最近一次遥控状态
 static ChassisFeedbackMessage feedback_state_ {};        		// 最近一次电机反馈
+
+static Subscriber<topic::ecat_tx::Message> nav_sub_ {topic::ecat_tx::channel_};  // ROS 2 导航命令订阅者
+static topic::ecat_tx::Message nav_command_ {};                                  		  // 最近一帧导航命令
+static std::chrono::steady_clock::time_point nav_command_at_ {};                 		  // 最近一帧导航命令接收时刻
+static bool  nav_command_received_ = false;                                      		  // 是否收到过导航命令
+static bool  nav_command_valid_    = false;                                      		  // 最近一帧导航命令是否通过校验
+static float nav_vx_ = 0.0f;                                                     		  // 导航线速度 x，m/s
+static float nav_vy_ = 0.0f;                                                     		  // 导航线速度 y，m/s
+
+constexpr auto     kNavCommandTimeout   = std::chrono::milliseconds(100);  // 导航命令停更超时
+constexpr uint16_t kNavigationControlBit = 0x0040u;                        // controls bit6：SB 上档 = 导航
 
 static std::chrono::steady_clock::time_point last_tick_ {};  	// 上一拍时刻
 static bool have_last_tick_ = false;              				// 是否已有上一拍时刻
@@ -142,6 +155,58 @@ static uint16_t CurrentRaw(float current)
 }
 
 /**
+ * @brief CRC16：初值 0xFFFF，右移反射多项式 0x8408，无最终异或
+ *
+ * @param data   待校验字节
+ * @param length 字节数
+ * @return CRC 值
+ */
+static uint16_t Crc16(const uint8_t* data, uint32_t length)
+{
+    uint16_t crc = 0xFFFF;
+
+    for (uint32_t i = 0; i < length; ++i)
+    {
+        crc ^= data[i];
+        for (uint8_t bit = 0; bit < 8; ++bit)
+        {
+            crc = (crc & 1u) ? static_cast<uint16_t>((crc >> 1) ^ 0x8408u) : static_cast<uint16_t>(crc >> 1);
+        }
+    }
+
+    return crc;
+}
+
+/**
+ * @brief 校验并解析 ROS 2 导航速度命令（0x6B 头 + linear_x/linear_y/angular_z + CRC16）
+ *
+ * @param message 导航命令原始帧
+ * @param vx      输出线速度 x，m/s
+ * @param vy      输出线速度 y，m/s
+ * @return true=帧头、CRC 与浮点有限性均通过
+ */
+static bool ParseNavCommand(const topic::ecat_tx::Message& message, float& vx, float& vy)
+{
+    const uint8_t* data = message.data;
+
+    if (data[0] != 0x6Bu)
+    {
+        return false;
+    }
+
+    const uint16_t expected = static_cast<uint16_t>(data[13] | (static_cast<uint16_t>(data[14]) << 8));
+    if (Crc16(data, 13) != expected)
+    {
+        return false;
+    }
+
+    std::memcpy(&vx, &data[1], sizeof(vx));
+    std::memcpy(&vy, &data[5], sizeof(vy));
+
+    return std::isfinite(vx) && std::isfinite(vy);
+}
+
+/**
  * @brief 任务单拍：读遥控与电机反馈 → 逆运动学 → 四轮速度环 → 发布 CAN 电流帧
  *
  * @param context 未使用
@@ -175,6 +240,16 @@ static init::Thread::TaskResult Task(void* context)
         feedback_state_ = feedback;
     }
 
+    // 导航命令：ROS 2 线程发布的最新一帧，逐帧校验后缓存
+    topic::ecat_tx::Message nav_command {};
+    if (nav_sub_.TakeLatest(nav_command))
+    {
+        nav_command_          = nav_command;
+        nav_command_at_       = now;
+        nav_command_received_ = true;
+        nav_command_valid_    = ParseNavCommand(nav_command_, nav_vx_, nav_vy_);
+    }
+
     float v_limit = 0.0f, w_limit = 0.0f;
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
@@ -182,10 +257,28 @@ static init::Thread::TaskResult Task(void* context)
         w_limit = chassis_w;
     }
 
-    const bool  enabled = (remote_state_.controls & 0x0001u) != 0;
-    const bool  spin    = (remote_state_.controls & 0x0002u) != 0;
-    const float vx      = enabled ? remote_state_.axis[0] * v_limit : 0.0f;
-    const float vy      = enabled ? remote_state_.axis[1] * v_limit : 0.0f;
+    const bool enabled    = (remote_state_.controls & 0x0001u) != 0;
+    const bool spin       = (remote_state_.controls & 0x0002u) != 0;
+    const bool navigation = (remote_state_.controls & kNavigationControlBit) != 0;
+    const bool nav_fresh  = nav_command_received_ && nav_command_valid_ && (now - nav_command_at_) < kNavCommandTimeout;
+
+    float vx = 0.0f;
+    float vy = 0.0f;
+
+    // SA 最高优先级：未使能时任何来源都不输出；使能后 SB 上档由导航接管，其余由遥控接管
+    if (enabled && navigation)
+    {
+        if (nav_fresh)
+        {
+            vx = nav_vx_;
+            vy = nav_vy_;
+        }
+    }
+    else if (enabled)
+    {
+        vx = remote_state_.axis[0] * v_limit;
+        vy = remote_state_.axis[1] * v_limit;
+    }
 
     float target[kMotorCount] {};
     float current[kMotorCount] {};
@@ -237,9 +330,10 @@ static init::Thread::TaskResult Task(void* context)
     chassis_command_channel_.Publish(command);
 
     DUST_LOG_DBG("chassis",
-                 "enabled=%u spin=%u vx=%.3f vy=%.3f w=%.1f current=%.2f/%.2f/%.2f/%.2f "
+                 "enabled=%u spin=%u nav=%u nav_fresh=%u rx=%.3f ry=%.3f vx=%.3f vy=%.3f w=%.1f current=%.2f/%.2f/%.2f/%.2f "
                  "omega=%.2f/%.2f/%.2f/%.2f dt_ms=%.2f",
-                 enabled ? 1U : 0U, spin ? 1U : 0U,
+                 enabled ? 1U : 0U, spin ? 1U : 0U, navigation ? 1U : 0U, nav_fresh ? 1U : 0U,
+                 static_cast<double>(remote_state_.axis[0]), static_cast<double>(remote_state_.axis[1]),
                  static_cast<double>(vx), static_cast<double>(vy), static_cast<double>(spin ? w_limit : 0.0f),
                  static_cast<double>(current[0]), static_cast<double>(current[1]),
                  static_cast<double>(current[2]), static_cast<double>(current[3]),

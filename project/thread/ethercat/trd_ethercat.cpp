@@ -260,7 +260,7 @@ static init::Thread::TaskResult Task(void* context)
 
     const auto& header = inputs.header;
     const auto& remote = inputs.remote;
-    const auto& imu    = inputs.imu;
+    const auto& imu       = inputs.imu;
 
     PublishFeedback(inputs);
 
