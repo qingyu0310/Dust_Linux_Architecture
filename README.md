@@ -9,18 +9,17 @@ Dust Linux Architecture 是一个面向 Linux 的 C++17 机器人控制骨架。
 ```text
 Kconfig                    构建期功能选择的描述文件（根 + 各层）
 scripts/kconfig.py         Kconfig 前端：求值并生成 .config / kconfig.cmake / autoconf.h
-framework/                 可复用的基础设施与能力
-├── init/                  组件注册、启动阶段、线程生命周期与关闭
-├── shell/                 调试台：命令分派、日志、运行时变量
-├── cmd/                   构建脚本、YAML 配置读取、链接脚本
-├── topic/                 线程间消息通道
-├── modules/               可复用设备模块（骨架阶段为空装配位）
-├── drivers/               总线与硬件驱动
-│   └── communication/
-│       └── ethercat/      EtherCAT 主站（SOEM 封装）
-└── algorithm/             与线程、设备 I/O 解耦的算法
-    ├── filter/            滤波估计（Kalman / EKF、四元数姿态）
-    └── math/              基础数学工具
+init/                      组件注册、启动阶段、线程生命周期与关闭
+shell/                     调试台：命令分派、日志、运行时变量
+cmd/                       构建脚本、YAML 配置读取、链接脚本
+topic/                     线程间消息通道
+modules/                   可复用设备模块（骨架阶段为空装配位）
+drivers/                   总线与硬件驱动
+└── communication/
+    └── ethercat/          EtherCAT 主站（SOEM 封装）
+algorithm/                 与线程、设备 I/O 解耦的算法
+├── filter/                滤波估计（Kalman / EKF、四元数姿态）
+└── math/                  基础数学工具
 project/                   本工程的业务装配
 ├── Kconfig                业务门禁与使用开关
 ├── thread/                业务线程（test / ethercat）
@@ -31,14 +30,14 @@ project/                   本工程的业务装配
 
 | 层 | 负责什么 | 不应承担什么 |
 | --- | --- | --- |
-| `framework/algorithm/` | 可测试、可复用的纯计算逻辑；通过输入/输出对象表达结果 | 不碰硬件、不管理线程、不做 I/O |
-| `framework/modules/` | 封装一项完整的设备能力（设备句柄、协议状态机） | 不编排完整应用流程 |
-| `framework/drivers/` | 靠近硬件/总线的适配：打开设备、收发帧、维护链路状态 | 不放业务语义，不认识具体从站的数据含义 |
-| `framework/topic/` | 定义跨线程消息与传递机制，隔离生产者与消费者 | 不承载隐式全局可变业务状态 |
+| `algorithm/` | 可测试、可复用的纯计算逻辑；通过输入/输出对象表达结果 | 不碰硬件、不管理线程、不做 I/O |
+| `modules/` | 封装一项完整的设备能力（设备句柄、协议状态机） | 不编排完整应用流程 |
+| `drivers/` | 靠近硬件/总线的适配：打开设备、收发帧、维护链路状态 | 不放业务语义，不认识具体从站的数据含义 |
+| `topic/` | 定义跨线程消息与传递机制，隔离生产者与消费者 | 不承载隐式全局可变业务状态 |
 | `project/thread/` | 把驱动、算法、配置和 topic 组合成具体业务流程 | 不重复实现驱动或算法内部细节 |
-| `framework/shell/` | 命令分派表、日志系统、运行时变量 | 不耦合某个具体驱动的内部实现 |
-| `framework/cmd/` | 构建脚本、YAML 读取、链接脚本 | 不放调试台能力（归 shell） |
-| `framework/init/` | 按阶段统一初始化、启动线程、停止、join 和清理 | 不放业务代码 |
+| `shell/` | 命令分派表、日志系统、运行时变量 | 不耦合某个具体驱动的内部实现 |
+| `cmd/` | 构建脚本、YAML 读取、链接脚本 | 不放调试台能力（归 shell） |
+| `init/` | 按阶段统一初始化、启动线程、停止、join 和清理 | 不放业务代码 |
 
 ### 大分层：每一块为什么独立存在
 
@@ -48,15 +47,15 @@ project/                   本工程的业务装配
 
 `project/thread/` 把驱动、算法、YAML 参数和 topic 接起来。它是胶水层与策略编排层，不是通用库。业务流程变化时（增加设备、改变时序、换总线策略），改的是线程层，驱动层不动。
 
-#### `framework/`：基础能力层，回答“有哪些可复用的积木”
+#### 根目录各层：基础能力层，回答“有哪些可复用的积木”
 
-- `framework/algorithm/`：纯计算。当前包含 `filter/`（Kalman、EKF、四元数姿态）和 `math/`（角度工具）。
-- `framework/modules/`：面向业务的设备能力，封装一项完整能力的实现细节。骨架阶段为空装配位。
-- `framework/drivers/`：总线与硬件适配。当前落地 EtherCAT 主站，见 [framework/drivers/README.md](framework/drivers/README.md)。
-- `framework/topic/`：进程内数据交换。定义“谁发布什么、消费者如何独立读取、关闭时如何唤醒”。
-- `framework/shell/`：调试台。命令族注册、日志分频、运行时变量。
-- `framework/cmd/`：构建脚本（`build/`）、YAML 读取（`config/`）、链接脚本（`linker/`）。
-- `framework/init/`：应用级生命周期协调器。收集组件声明的初始化/线程回调，统一安排阶段、优先级、停止、join 和逆序清理。
+- `algorithm/`：纯计算。当前包含 `filter/`（Kalman、EKF、四元数姿态）和 `math/`（角度工具）。
+- `modules/`：面向业务的设备能力，封装一项完整能力的实现细节。骨架阶段为空装配位。
+- `drivers/`：总线与硬件适配。当前落地 EtherCAT 主站，见 [drivers/README.md](drivers/README.md)。
+- `topic/`：进程内数据交换。定义“谁发布什么、消费者如何独立读取、关闭时如何唤醒”。
+- `shell/`：调试台。命令族注册、日志分频、运行时变量。
+- `cmd/`：构建脚本（`build/`）、YAML 读取（`config/`）、链接脚本（`linker/`）。
+- `init/`：应用级生命周期协调器。收集组件声明的初始化/线程回调，统一安排阶段、优先级、停止、join 和逆序清理。
 
 几种容易混淆的角色：**driver 接近设备协议，module 提供业务可用的设备能力，thread 组织运行流程，algorithm 负责计算，topic 传递数据，init 管理生命周期，shell 提供运维入口。**
 
@@ -64,32 +63,32 @@ project/                   本工程的业务装配
 
 功能开关写在 Kconfig 文件里：根 `Kconfig` 引入各层描述文件，`scripts/kconfig.py` 求值得到确定结果，CMake 只消费结果。
 
-#### `framework/init/`：不是“初始化函数集合”，而是生命周期架构
+#### `init/`：不是“初始化函数集合”，而是生命周期架构
 
 每个组件声明资源初始化和清理回调，线程声明启动、停止请求与 join 回调；启动器按 `Pre/Early/Mid/Late/App` 阶段推进，阶段内按优先级排序。退出时逆序发停止、逆序等待线程、再逆序清理资源。
 
 这解决了组件增多后的常见隐患：初始化顺序散落、失败只清理一半、线程还在访问对象时资源已释放、关机时消费者永久卡住。
 
-#### `framework/drivers/`：不认识业务语义
+#### `drivers/`：不认识业务语义
 
 驱动只做“打开网口、枚举从站、按 IOmap 收发帧”，**不定义具体从站的 PDO 结构**。过程数据的类型由使用方通过模板参数传入（`Ecat<Out, In>`），驱动只负责 `memcpy` 与长度校验。换从站只改使用方的结构体定义，驱动不动。
 
-#### `framework/topic/`：显式的数据边界，而非随手共享的全局变量
+#### `topic/`：显式的数据边界，而非随手共享的全局变量
 
 消息结构定义边界字段，Channel 定义发布/订阅和关闭语义，每个消费者持自己的 Subscriber。增加消费者不需要借用别人的游标，也不需要生产者直接调用所有消费者。
 
 ### 依赖方向与运行时组合
 
 ```text
-                    ┌──────────── framework/init ────────────┐
+                    ┌──────────── init ────────────┐
                     │ 统一调度组件创建、线程启动与退出清理     │
                     └─────────────────────────────────────────┘
 
 Kconfig ──求值──> .config ──生成──> kconfig.cmake / autoconf.h ──> CMake 目标与编译宏
 
-project/thread ──调用──> framework/drivers + framework/modules + framework/algorithm
+project/thread ──调用──> drivers + modules + algorithm
       │                              │
-      └──────────发布/订阅──────────> framework/topic
+      └──────────发布/订阅──────────> topic
 ```
 
 依赖关系的目标是：应用层可以组合基础能力，但基础能力不认识应用层。构建期同理：业务开关 select 架构能力，架构层不认识具体业务。
@@ -100,24 +99,24 @@ project/thread ──调用──> framework/drivers + framework/modules + frame
 | --- | --- |
 | `Kconfig` | 构建期功能选择入口，`source` 各层 Kconfig 与 `project/Kconfig` |
 | `scripts/kconfig.py` | Kconfig 前端：解析、求值，生成 `.config`、`kconfig.cmake`、`autoconf.h` |
-| `framework/algorithm/Kconfig` | 算法能力符号（`DUST_FLT_*`、`DUST_MATH_ANGLE`） |
-| `framework/shell/Kconfig` | 调试台能力符号（`DUST_CMD_SHELL` / `_LOG` / `_VAR`） |
-| `framework/cmd/Kconfig` | YAML 配置读取能力符号（`DUST_CMD_CONFIG`） |
-| `framework/drivers/Kconfig` | 驱动能力符号（`DUST_COM_ETHERCAT`） |
-| `framework/topic/Kconfig` | 话题通道能力符号 |
+| `algorithm/Kconfig` | 算法能力符号（`DUST_FLT_*`、`DUST_MATH_ANGLE`） |
+| `shell/Kconfig` | 调试台能力符号（`DUST_CMD_SHELL` / `_LOG` / `_VAR`） |
+| `cmd/Kconfig` | YAML 配置读取能力符号（`DUST_CMD_CONFIG`） |
+| `drivers/Kconfig` | 驱动能力符号（`DUST_COM_ETHERCAT`） |
+| `topic/Kconfig` | 话题通道能力符号 |
 | `project/Kconfig` | 业务门禁与使用开关（`USE_*` / `TRD_*`），靠 `select` 拉起架构能力 |
-| `framework/init/startup/main.cpp` | 进程入口，只调用统一启动、等待和关闭流程 |
-| `framework/init/thread/thread.hpp` | 线程外壳：受管任务、周期调度、统计、暂停/恢复、故障处置 |
-| `framework/init/thread/thread_fault.hpp` | 故障策略、Retry/Exit 钩子、默认处置 |
-| `framework/init/startup/Init_entry.hpp` | `REGISTER_INIT` / `REGISTER_THREAD` 与阶段枚举 |
-| `framework/shell/shell_cmd.hpp` | `REGISTER_SHELL_CMD` 命令族注册 |
-| `framework/shell/token.hpp` | 行切分与子命令查表分派 |
-| `framework/drivers/communication/ethercat/ecat.hpp` | EtherCAT 主站驱动（SOEM） |
+| `init/startup/main.cpp` | 进程入口，只调用统一启动、等待和关闭流程 |
+| `init/thread/thread.hpp` | 线程外壳：受管任务、周期调度、统计、暂停/恢复、故障处置 |
+| `init/thread/thread_fault.hpp` | 故障策略、Retry/Exit 钩子、默认处置 |
+| `init/startup/Init_entry.hpp` | `REGISTER_INIT` / `REGISTER_THREAD` 与阶段枚举 |
+| `shell/shell_cmd.hpp` | `REGISTER_SHELL_CMD` 命令族注册 |
+| `shell/token.hpp` | 行切分与子命令查表分派 |
+| `drivers/communication/ethercat/ecat.hpp` | EtherCAT 主站驱动（SOEM） |
 | `project/thread/test/trd_test.cpp` | 自检线程：验证线程模板、日志与注册链路 |
 | `project/thread/ethercat/trd_ethercat.cpp` | EtherCAT 周期线程 |
 | `project/CMakeLists.txt` | 创建最终 `dust_app`，链接框架库并配置链接脚本 |
-| `framework/CMakeLists.txt` | 按 `CONFIG_*` 装配各层库 |
-| `framework/cmd/build/` | 构建与运行脚本（`dust`、`build.sh`、`run.sh`） |
+| `CMakeLists.txt` | 按 `CONFIG_*` 装配各层库 |
+| `cmd/build/` | 构建与运行脚本（`dust`、`build.sh`、`run.sh`） |
 
 ## 构建期功能选择（Kconfig 链路）
 
@@ -126,11 +125,11 @@ project/thread ──调用──> framework/drivers + framework/modules + frame
 | 文件 | 符号 | 谁改它 |
 | --- | --- | --- |
 | `Kconfig` | `PRJ_MAIN` 总门禁 | 维护者 |
-| `framework/algorithm/Kconfig` | `DUST_FLT_KALMAN`、`DUST_FLT_KALMAN_EKF`、`DUST_FLT_QUATERNION`、`DUST_MATH_ANGLE` | 架构层 |
-| `framework/shell/Kconfig` | `DUST_CMD_SHELL`、`DUST_CMD_SHELL_LOG`、`DUST_CMD_SHELL_VAR` | 架构层 |
-| `framework/cmd/Kconfig` | `DUST_CMD_CONFIG` | 架构层 |
-| `framework/drivers/Kconfig` | `DUST_COM_ETHERCAT` | 架构层 |
-| `framework/topic/Kconfig` | 话题通道能力符号 | 架构层 |
+| `algorithm/Kconfig` | `DUST_FLT_KALMAN`、`DUST_FLT_KALMAN_EKF`、`DUST_FLT_QUATERNION`、`DUST_MATH_ANGLE` | 架构层 |
+| `shell/Kconfig` | `DUST_CMD_SHELL`、`DUST_CMD_SHELL_LOG`、`DUST_CMD_SHELL_VAR` | 架构层 |
+| `cmd/Kconfig` | `DUST_CMD_CONFIG` | 架构层 |
+| `drivers/Kconfig` | `DUST_COM_ETHERCAT` | 架构层 |
+| `topic/Kconfig` | 话题通道能力符号 | 架构层 |
 | `project/Kconfig` | `USE_CMD_SHELL`、`USE_CMD_CONFIG`、`TRD_TEST`、`TRD_ETHERCAT` | 业务层 |
 
 规则：
@@ -157,7 +156,7 @@ CMake 侧只用结果：`include(kconfig.cmake)` 得到 `CONFIG_*`，`-include a
 默认直接用 Kconfig 文件里的 `default`。要另一套组合时，给它一份已存在的 `.config`：
 
 ```bash
-./framework/cmd/build/build.sh --config /absolute/path/to/.config
+./cmd/build/build.sh --config /absolute/path/to/.config
 ```
 
 ### 改动开关时的落点
@@ -171,7 +170,7 @@ CMake 侧只用结果：`include(kconfig.cmake)` 得到 `CONFIG_*`，`-include a
 
 ## 启动与线程生命周期
 
-`framework/init/startup/main.cpp` 只调用统一启动、等待和关闭入口。业务组件在自己的源文件中通过 `REGISTER_INIT`、`REGISTER_THREAD` 注册回调，链接脚本保留注册段；启动框架按阶段执行注册项。
+`init/startup/main.cpp` 只调用统一启动、等待和关闭入口。业务组件在自己的源文件中通过 `REGISTER_INIT`、`REGISTER_THREAD` 注册回调，链接脚本保留注册段；启动框架按阶段执行注册项。
 
 - `REGISTER_INIT`：初始化资源，并提供可处理部分初始化失败的清理回调。
 - `REGISTER_THREAD`：启动回调应快速创建线程并返回；停止回调负责发出停止请求、解除阻塞；join 回调等待线程退出。
@@ -199,8 +198,8 @@ CMake 侧只用结果：`include(kconfig.cmake)` 得到 `CONFIG_*`，`-include a
 
 ### 新增一个业务功能
 
-1. **先定义数据边界。** 确认输入、输出、时间戳、线程所有权和失败状态；跨线程数据通过 `framework/topic/` 中明确的消息传递，不用裸全局变量。
-2. **把计算放进算法层。** 在 `framework/algorithm/` 中实现不依赖线程和硬件 I/O 的逻辑。
+1. **先定义数据边界。** 确认输入、输出、时间戳、线程所有权和失败状态；跨线程数据通过 `topic/` 中明确的消息传递，不用裸全局变量。
+2. **把计算放进算法层。** 在 `algorithm/` 中实现不依赖线程和硬件 I/O 的逻辑。
 3. **把硬件操作留在驱动/模块层。** 设备打开、协议解析、链路重连细节不要散落到业务算法中。
 4. **在线程层编排。** 在 `project/thread/` 读取本线程配置、调用驱动/模块/算法；始终定义停止和阻塞唤醒行为。
 5. **注册生命周期。** 新增初始化或线程时使用现有注册机制，并在相应 CMake `target_sources` 中加入源文件。注册源必须直接进入最终可执行程序，否则会被链接器裁掉。
@@ -211,14 +210,14 @@ CMake 侧只用结果：`include(kconfig.cmake)` 得到 `CONFIG_*`，`-include a
 
 | 你要做的事情 | 优先修改的位置 | 典型例子 |
 | --- | --- | --- |
-| 改进纯算法 | `framework/algorithm/` | 滤波参数、姿态解算 |
-| 增加或调整总线驱动 | `framework/drivers/communication/` | 新总线、新协议 |
-| 增加设备能力 | `framework/modules/` | 电机、IMU、遥控器封装 |
-| 增加线程间数据 | `framework/topic/<name>/` | 观测结果或控制反馈消息 |
+| 改进纯算法 | `algorithm/` | 滤波参数、姿态解算 |
+| 增加或调整总线驱动 | `drivers/communication/` | 新总线、新协议 |
+| 增加设备能力 | `modules/` | 电机、IMU、遥控器封装 |
+| 增加线程间数据 | `topic/<name>/` | 观测结果或控制反馈消息 |
 | 改变业务处理顺序 | `project/thread/` | 接入新设备、改变时序 |
 | 增加可调参数 | 对应业务线程 YAML | 网口、周期、超时 |
-| 增加运行时命令 | `framework/shell/` | 与具体设备无关的调试命令 |
-| 改变启动/停止行为 | `framework/init/` 与注册调用处 | 新的初始化阶段或生命周期动作 |
+| 增加运行时命令 | `shell/` | 与具体设备无关的调试命令 |
+| 改变启动/停止行为 | `init/` 与注册调用处 | 新的初始化阶段或生命周期动作 |
 | 增删一个功能开关 | 对应层 `Kconfig`（+ 该层 CMake 条件） | 新线程、新能力、新驱动 |
 
 判断方式：**固定输入能离线验证 → 算法层；调用系统/总线接口 → 驱动层；决定“何时调用谁、数据发给谁” → 线程层。**
@@ -276,7 +275,7 @@ bool Send();
 
 ## 日志与调试台
 
-`DUST_LOG_*`（`framework/shell/log/log.hpp`）：
+`DUST_LOG_*`（`shell/log/log.hpp`）：
 
 | 宏 | 用途 |
 | --- | --- |
@@ -308,11 +307,11 @@ C++17、CMake 3.16+、Python 3（运行 Kconfig 前端）、pthread、Eigen3、y
 ### 构建
 
 ```bash
-./framework/cmd/build/dust build     # 配置 + 构建到 project/build
-./framework/cmd/build/dust run       # 运行 project/build/project/dust_app
+./cmd/build/dust build     # 配置 + 构建到 project/build
+./cmd/build/dust run       # 运行 project/build/project/dust_app
 
 # 或者把脚本目录加进 PATH
-export PATH="$PWD/framework/cmd/build:$PATH"
+export PATH="$PWD/cmd/build:$PATH"
 dust build
 dust run
 ```
@@ -355,5 +354,5 @@ YAML 以当前工作目录为基准解析，**从仓库根运行**即可找到 `
 | [EtherCAT 首次进入 OP 缓慢调研](doc/EtherCAT首次进入OP缓慢调研.md) | 从站进入 OP 慢的原因排查 |
 | [EtherCAT 从站当前状态-给主站](doc/EtherCAT从站当前状态-给主站.md) | 从站身份、PDO 布局与主站侧对接说明 |
 | [子架构部署与父架构功能补齐规划](doc/子架构部署与父架构功能补齐规划.md) | 从视觉子架构到当前骨架的部署与补齐记录 |
-| [驱动层说明](framework/drivers/README.md) | drivers 层边界、三类通讯形态与新增驱动四步 |
-| [构建脚本说明](framework/cmd/build/README.md) | `dust` / `build.sh` / `run.sh` 参数 |
+| [驱动层说明](drivers/README.md) | drivers 层边界、三类通讯形态与新增驱动四步 |
+| [构建脚本说明](cmd/build/README.md) | `dust` / `build.sh` / `run.sh` 参数 |

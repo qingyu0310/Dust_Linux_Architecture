@@ -1,5 +1,5 @@
 # 仓库根 clangd 配置
-# 让 framework/ 各子层也能用 build/ 的编译数据库
+# 让  各子层也能用 build/ 的编译数据库
 CompileFlags:
   CompilationDatabase: /home/rmconstruction/Desktop/qingyu/project/build
   Add:

@@ -12,23 +12,23 @@
 #
 # ============================================================================
 
-add_executable(dust_app ${PROJECT_SOURCE_DIR}/framework/init/startup/main.cpp)
+add_executable(dust_app ${PROJECT_SOURCE_DIR}/init/startup/main.cpp)
 
 # 带 REGISTER_SHELL_CMD 的源必须直接进可执行程序：静态库里没人引用的对象
 # 会被链接器整份丢弃，注册项就进不了 .shell_cmd 段。
 if(CONFIG_DUST_CMD_SHELL)
     target_sources(dust_app PRIVATE
-        ${PROJECT_SOURCE_DIR}/framework/shell/shell.cpp
-        ${PROJECT_SOURCE_DIR}/framework/shell/boot/boot_cmd.cpp
-        ${PROJECT_SOURCE_DIR}/framework/shell/thread/thread_cmd.cpp)
+        ${PROJECT_SOURCE_DIR}/shell/shell.cpp
+        ${PROJECT_SOURCE_DIR}/shell/boot/boot_cmd.cpp
+        ${PROJECT_SOURCE_DIR}/shell/thread/thread_cmd.cpp)
 endif()
 
 if(CONFIG_DUST_CMD_SHELL_VAR)
-    target_sources(dust_app PRIVATE ${PROJECT_SOURCE_DIR}/framework/shell/var/var.cpp)
+    target_sources(dust_app PRIVATE ${PROJECT_SOURCE_DIR}/shell/var/var.cpp)
 endif()
 
 if(CONFIG_DUST_CMD_SHELL_LOG)
-    target_sources(dust_app PRIVATE ${PROJECT_SOURCE_DIR}/framework/shell/log/cmd/log_cmd.cpp)
+    target_sources(dust_app PRIVATE ${PROJECT_SOURCE_DIR}/shell/log/cmd/log_cmd.cpp)
 endif()
 
 # 业务线程：各线程按自己的 Kconfig 开关装配
@@ -57,8 +57,8 @@ target_compile_options(dust_app PRIVATE
     -Wall -Wextra -Wpedantic -ffunction-sections -fdata-sections)
 target_link_options(dust_app PRIVATE "LINKER:--disable-new-dtags")
 target_link_options(dust_app PRIVATE
-    "LINKER:-T,${PROJECT_SOURCE_DIR}/framework/cmd/linker/dust_init.ld"
+    "LINKER:-T,${PROJECT_SOURCE_DIR}/cmd/linker/dust_init.ld"
     "LINKER:--gc-sections"
     "LINKER:-Map,${CMAKE_CURRENT_BINARY_DIR}/dust_app.map")
 set_property(TARGET dust_app APPEND PROPERTY LINK_DEPENDS
-    ${PROJECT_SOURCE_DIR}/framework/cmd/linker/dust_init.ld)
+    ${PROJECT_SOURCE_DIR}/cmd/linker/dust_init.ld)

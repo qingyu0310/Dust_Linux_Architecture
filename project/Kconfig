@@ -32,6 +32,8 @@ config TRD_ETHERCAT
     bool "EtherCAT cyclic thread"
     default y
     select DUST_COM_ETHERCAT
+    select DUST_TPC_ECAT_TX_PDO
+    select DUST_TPC_ECAT_RX_PDO
     help
       EtherCAT 主站周期线程：每拍发一帧、收一帧，校验工作计数器。
       需要系统已安装 SOEM，且从站接在主站网口的 PORTA。
@@ -55,7 +57,7 @@ config TRD_CHASSIS
 
 config TRD_ROS2
     bool "ROS 2 EtherCAT PDO forwarding thread"
-    default y
+    default n
     depends on TRD_ETHERCAT
     select DUST_TPC_ECAT_RX
     help

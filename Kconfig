@@ -9,12 +9,12 @@ config PRJ_MAIN
 
 if PRJ_MAIN
 
-source "framework/algorithm/Kconfig"
-source "framework/cmd/Kconfig"
-source "framework/shell/Kconfig"
-source "framework/modules/Kconfig"
-source "framework/drivers/Kconfig"
-source "framework/topic/Kconfig"
+source "algorithm/Kconfig"
+source "cmd/Kconfig"
+source "shell/Kconfig"
+source "modules/Kconfig"
+source "drivers/Kconfig"
+source "topic/Kconfig"
 source "project/Kconfig"
 
 endif # PRJ_MAIN

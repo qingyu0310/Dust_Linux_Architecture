@@ -1,7 +1,7 @@
 {
 	"cmake.sourceDirectory": "${workspaceFolder}",
 	"terminal.integrated.env.linux": {
-		"PATH": "${workspaceFolder}/framework/cmd/build:${env:PATH}"
+		"PATH": "${workspaceFolder}/cmd/build:${env:PATH}"
 	},
 	
 	"workbench.tree.indent": 10,

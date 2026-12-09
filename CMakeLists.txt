@@ -58,12 +58,13 @@ endif()
 
 find_package(Threads REQUIRED)
 find_package(Eigen3 REQUIRED)
+find_package(yaml-cpp REQUIRED)
 
 # ============================================================================
 #
 # 视觉依赖（CONFIG_DUST_VISION_DETECT）：OpenCV / CUDA / TensorRT
 #
-# 骨架阶段没有视觉业务，相关符号在 framework/algorithm/Kconfig 中已移除，
+# 骨架阶段没有视觉业务，相关符号在 algorithm/Kconfig 中已移除，
 # 这里整段不再触发。新增视觉能力时把对应 find_package 段加回来。
 #
 # ============================================================================
@@ -74,9 +75,50 @@ endif()
 
 # ============================================================================
 #
-# 装配
+# 装配：架构层各层
+#
+# 每层一个 target；可裁的源按 CONFIG_* 决定（开关定义在各层 Kconfig）
 #
 # ============================================================================
 
-add_subdirectory(framework)
+# algorithm：算法能力（头文件 + PID 控制器实现）
+
+add_library(framework_algorithm STATIC
+    algorithm/controller/pid/pid.cpp)
+target_include_directories(framework_algorithm PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(framework_algorithm PUBLIC Eigen3::Eigen)
+
+# topic：线程间数据通道契约（纯头文件）
+
+add_library(framework_topic INTERFACE)
+target_include_directories(framework_topic INTERFACE ${PROJECT_SOURCE_DIR})
+
+# core：init 注册与启动（始终编译）+ 按 cmd 层能力裁剪的调试/配置源
+
+add_library(framework_core STATIC
+    init/startup/Init_entry.cpp
+    init/startup/boot_timing.cpp
+    init/signal_handler.cpp
+    init/thread/thread_fault.cpp)
+if(CONFIG_DUST_CMD_CONFIG)
+    target_sources(framework_core PRIVATE cmd/config/config.cpp)
+endif()
+# 各子目录加入全局 include：业务线程仍然只写 #include "thread.hpp" / "Init_entry.hpp"
+target_include_directories(framework_core PUBLIC
+    ${PROJECT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/init/startup
+    ${CMAKE_CURRENT_SOURCE_DIR}/init/thread)
+target_link_libraries(framework_core PUBLIC Threads::Threads yaml-cpp)
+target_compile_options(framework_core PRIVATE -Wall -Wextra -Wpedantic)
+
+add_subdirectory(shell)
+add_subdirectory(modules)
+add_subdirectory(drivers)
+
+# ============================================================================
+#
+# 装配：业务工程
+#
+# ============================================================================
+
 add_subdirectory(project)

@@ -2,8 +2,8 @@
  * @file trd_ethercat.cpp
  * @author qingyu
  * @brief EtherCAT 周期线程 —— 建链、上位机 PDO 协议 v1 双向收发与电机命令下发
- * @version 4.11
- * @date 2026-11-26
+ * @version 4.15
+ * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
  *
@@ -16,139 +16,51 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
-#include "framework/topic/ecat_chassis/ecat_chassis.hpp"
-#include "framework/drivers/communication/ethercat/ecat.hpp"
+#include "topic/chassis/chassis.hpp"
+#include "drivers/communication/ethercat/ecat.hpp"
 
 namespace thread::ethercat
 {
 
 using namespace drivers::ethercat;
+using namespace topic;
 
 static Ecat<PdoOutputs, PdoInputs> ecat_ {};
 static init::Thread thread_ {};
 
 /**
- * @brief 主站配置：网口留空，由驱动自动选第一个有载波的网口
+ * @brief 主站配置：临时指定 enp3s0 试口
  * @return 主站配置
  */
 static Config MainConfig()
 {
     Config config;
+    config.interface_name = "enp3s0";
 
     return config;
 }
 
-static uint16_t host_session_     = 0;      // 当前主机会话号；0=未建立
-static uint16_t session_counter_  = 0;      // 会话号递增源
-static uint32_t command_seq_      = 0;      // 新决策计数
-static uint32_t boot_id_          = 0;      // 最近有效反馈的 mcu_boot_id
-static uint32_t last_feedback_seq_ = 0;     // 最近有效反馈的 feedback_seq
-static bool     have_boot_id_     = false;  // 是否已读到过有效反馈
-static bool     feedback_invalid_ = false;  // 上一帧反馈是否校验失败
-static bool     session_accepted_ = false;  // 从站是否已接纳当前会话
+static SessionState session_ {}; 	// 跨帧会话状态
+static Subscriber<chassis::Command> command_sub_ {chassis::command_channel_}; 	// 命令订阅者（过期判定在 Channel 内）
 
-static topic::Subscriber<topic::ecat_chassis::ChassisCommandMessage> chassis_sub_ {topic::ecat_chassis::chassis_command_channel_};  // 底盘命令订阅者
-static topic::ecat_chassis::ChassisCommandMessage chassis_command_ {};           // 最近一次底盘命令
-static std::chrono::steady_clock::time_point chassis_command_at_ {};             // 最近一次命令接收时刻
-static bool     chassis_command_received_ = false;  // 是否收到过底盘命令
-static bool     chassis_command_active_   = false;  // 底盘命令当前是否生效
-constexpr auto  kChassisCommandTimeout = std::chrono::milliseconds(100);  // 命令停更超时
+static bool     chassis_command_active_ = false;  // 底盘命令当前是否生效（只用于跳变日志）
+static bool     feedback_invalid_       = false;  // 上一帧反馈是否校验失败（只用于跳变日志）
 
 /**
- * @brief 校验 TxPDO 头并维护会话状态；boot id 变化按从站重启处理
+ * @brief 组一帧 RxPDO 并发送
  *
- * 校验失败只标记本帧无效，不打断链路；从站重启后重新生成会话号，
- * 下一次组帧时把新的 boot id 回显出去。
+ * 命令时效由通道判定：Empty / Expired 时四路电流归零。
  *
- * @param inputs 从站反馈镜像
- * @return true=本帧通过 magic 与版本校验
+ * @return true=帧已提交
  */
-static bool ParseFeedback(const PdoInputs& inputs)
+static bool Tx()
 {
-    const auto& header = inputs.header;
+    chassis::Command command {};
+    const bool fresh = command_sub_.TakeLatest(command) == Take::Ok;
 
-    if (header.magic != kFeedbackMagic || header.proto_major != kProtoMajor)
+    if (!fresh)
     {
-        if (!feedback_invalid_)
-        {
-            DUST_LOG_WRN("ecat: feedback rejected magic=0x%08x expected=0x%08x proto=%u.%u",
-                         static_cast<unsigned>(header.magic), static_cast<unsigned>(kFeedbackMagic),
-                         static_cast<unsigned>(header.proto_major), static_cast<unsigned>(header.proto_minor));
-        }
-        feedback_invalid_ = true;
-        return false;
-    }
-    if (feedback_invalid_)
-    {
-        DUST_LOG_OK("ecat: feedback valid again magic=0x%08x proto=%u.%u",
-                    static_cast<unsigned>(header.magic),
-                    static_cast<unsigned>(header.proto_major), static_cast<unsigned>(header.proto_minor));
-    }
-    feedback_invalid_ = false;
-
-    if (!have_boot_id_ || header.mcu_boot_id != boot_id_)
-    {
-        if (have_boot_id_)
-        {
-            DUST_LOG_WRN("ecat: slave restarted boot=0x%08x -> 0x%08x",
-                         static_cast<unsigned>(boot_id_), static_cast<unsigned>(header.mcu_boot_id));
-        }
-        have_boot_id_ = true;
-        boot_id_ = header.mcu_boot_id;
-
-        // 新 boot id 视为新决策：换会话号并让 command_seq 前进一次
-        ++session_counter_;
-        host_session_ = (session_counter_ == 0) ? 1 : session_counter_;
-        ++command_seq_;
-        session_accepted_ = false;
-
-        DUST_LOG_INF("ecat: new host session=%u boot=0x%08x command_seq=%u",
-                     static_cast<unsigned>(host_session_), static_cast<unsigned>(boot_id_),
-                     static_cast<unsigned>(command_seq_));
-    }
-
-    last_feedback_seq_ = header.feedback_seq;
-
-    const bool accepted = header.accepted_host_session == host_session_ && (header.status_flags & 0x0001u) != 0;
-    if (accepted != session_accepted_)
-    {
-        session_accepted_ = accepted;
-        if (accepted)
-        {
-            DUST_LOG_OK("ecat: session %u accepted", static_cast<unsigned>(host_session_));
-        }
-        else
-        {
-            DUST_LOG_WRN("ecat: session %u not accepted accepted_session=%u status_flags=0x%04x",
-                         static_cast<unsigned>(host_session_), static_cast<unsigned>(header.accepted_host_session),
-                         static_cast<unsigned>(header.status_flags));
-        }
-    }
-
-    return true;
-}
-
-/**
- * @brief 取最新底盘命令写入 RxPDO 电流区；停更 100 ms 归零
- *
- * @param command RxPDO 底盘电流命令
- */
-static void UpdateChassisCommand(ChassisCommand& command)
-{
-    topic::ecat_chassis::ChassisCommandMessage message {};
-
-    if (chassis_sub_.TakeLatest(message))
-    {
-        chassis_command_          = message;
-        chassis_command_at_       = std::chrono::steady_clock::now();
-        chassis_command_received_ = true;
-    }
-
-    const bool fresh = chassis_command_received_ && (std::chrono::steady_clock::now() - chassis_command_at_) < kChassisCommandTimeout;
-
-    if (fresh)
-    {
-        std::memcpy(&command, chassis_command_.data, sizeof(chassis_command_.data));
+        command = {};  // 从未收到或已过期：四路归零
     }
 
     if (fresh != chassis_command_active_)
@@ -163,38 +75,26 @@ static void UpdateChassisCommand(ChassisCommand& command)
             DUST_LOG_WRN("ecat: chassis command expired, current zeroed");
         }
     }
-}
 
-/**
- * @brief 按协议 v1 组一帧 RxPDO：命令头 + 底盘电流命令，其余预留区保持全零
- *
- * 组帧耗时用 steady_clock 实测后写入 compute_time_us，供从站侧诊断。
- */
-static void UpdateCommand()
-{
     auto& outputs = ecat_.OutputsRef();
     outputs = {};
+    outputs.Fill(command, session_.host_session);
 
-    const auto begin = std::chrono::steady_clock::now();
+    DUST_LOG_DBG("ecat_tx_header",
+                 "magic=0x%08x proto=%u.%u len=%u slot=%u session=%u lease=%u flags=0x%02x compute_us=%u",
+                 static_cast<unsigned>(outputs.header.magic),
+                 static_cast<unsigned>(outputs.header.proto_major), static_cast<unsigned>(outputs.header.proto_minor),
+                 static_cast<unsigned>(outputs.header.byte_length), static_cast<unsigned>(outputs.header.slot_map_version),
+                 static_cast<unsigned>(outputs.header.host_session), static_cast<unsigned>(outputs.header.lease_us),
+                 static_cast<unsigned>(outputs.header.flags), static_cast<unsigned>(outputs.header.compute_time_us));
 
-    auto& header = outputs.header;
+    DUST_LOG_DBG("ecat_tx_command",
+                 "fresh=%u current=%d/%d/%d/%d",
+                 fresh ? 1U : 0U,
+                 static_cast<int>(outputs.chassis_command.current[0]), static_cast<int>(outputs.chassis_command.current[1]),
+                 static_cast<int>(outputs.chassis_command.current[2]), static_cast<int>(outputs.chassis_command.current[3]));
 
-    header.magic             = kCommandMagic;
-    header.proto_major       = kProtoMajor;
-    header.proto_minor       = kProtoMinor;
-    header.byte_length       = kPdoBytes;
-    header.slot_map_version  = kSlotMapVersion;
-    header.host_session      = host_session_;
-    header.command_seq       = command_seq_;
-    header.mcu_boot_id_echo  = boot_id_;
-    header.feedback_seq_echo = last_feedback_seq_;
-    header.lease_us          = kLeaseUs;
-    header.flags             = 0;
-
-    UpdateChassisCommand(outputs.chassis_command);
-
-    const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin).count();
-    header.compute_time_us = static_cast<uint32_t>(elapsed_us);
+    return ecat_.Send();
 }
 
 /**
@@ -204,23 +104,112 @@ static void UpdateCommand()
  */
 static void PublishFeedback(const PdoInputs& inputs)
 {
-    topic::ecat_chassis::ChassisFeedbackMessage feedback {};
-    std::memcpy(feedback.slot, inputs.motor_feedback, sizeof(feedback.slot));
-    topic::ecat_chassis::chassis_feedback_channel_.Publish(feedback);
-
-    topic::ecat_chassis::ChassisRemoteMessage remote {};
-    std::memcpy(remote.axis, inputs.remote.axis, sizeof(remote.axis));
-
-    remote.controls       	  = inputs.remote.controls;
-    remote.source_seq     	  = inputs.remote.source_seq;
-    remote.status 	     	  = inputs.remote.status;
-    remote.sample_tick_us 	  = inputs.remote.sample_tick_us;
-
-    topic::ecat_chassis::chassis_remote_channel_.Publish(remote);
+    chassis::Feedback feedback {};
+    feedback.Fill(inputs.remote, inputs.motor_feedback);
+    chassis::feedback_channel_.Publish(feedback);
 }
 
 /**
- * @brief 任务单拍：填输出、发一帧、收一帧、解析反馈
+ * @brief 收一帧 TxPDO，推进会话并发布反馈
+ *
+ * @return true=读成功（业务包无效也算成功，不重建链路）
+ */
+static bool Rx()
+{
+    if (ecat_.Read() < 0)
+    {
+        return false;
+    }
+
+    const PdoInputs& inputs = ecat_.InputsRef();
+    const RxResult   result = inputs.Accept(session_);
+
+    if (!result.valid)
+    {
+        if (!feedback_invalid_)
+        {
+            DUST_LOG_WRN("ecat: feedback rejected magic=0x%08x expected=0x%08x proto=%u.%u",
+                         static_cast<unsigned>(inputs.header.magic), static_cast<unsigned>(kFeedbackMagic),
+                         static_cast<unsigned>(inputs.header.proto_major), static_cast<unsigned>(inputs.header.proto_minor));
+        }
+        feedback_invalid_ = true;
+        return true;  // 业务包错误只丢这一帧
+    }
+    if (feedback_invalid_)
+    {
+        DUST_LOG_OK("ecat: feedback valid again magic=0x%08x proto=%u.%u",
+                    static_cast<unsigned>(inputs.header.magic),
+                    static_cast<unsigned>(inputs.header.proto_major), static_cast<unsigned>(inputs.header.proto_minor));
+        feedback_invalid_ = false;
+    }
+
+    if (result.boot_changed)
+    {
+        DUST_LOG_WRN("ecat: slave restarted boot=0x%08x", static_cast<unsigned>(session_.boot_id));
+        DUST_LOG_INF("ecat: new host session=%u command_seq=%u",
+                     static_cast<unsigned>(session_.host_session), static_cast<unsigned>(session_.command_seq));
+    }
+
+    if (result.accepted_changed)
+    {
+        if (result.accepted)
+        {
+            DUST_LOG_OK("ecat: session %u accepted", static_cast<unsigned>(session_.host_session));
+        }
+        else
+        {
+            DUST_LOG_WRN("ecat: session %u not accepted accepted_session=%u status_flags=0x%04x",
+                         static_cast<unsigned>(session_.host_session),
+                         static_cast<unsigned>(inputs.header.accepted_host_session),
+                         static_cast<unsigned>(inputs.header.status_flags));
+        }
+    }
+
+    PublishFeedback(inputs);
+
+    const auto& header = inputs.header;
+    const auto& remote = inputs.remote;
+    const auto& imu       = inputs.imu;
+    const auto& motor  = inputs.motor_feedback;
+
+    DUST_LOG_DBG("ecat_header",
+                 "seq=%u tick_us=%u boot=0x%08x session=%u accepted=%u status=0x%04x wkc=%u/%u",
+                 static_cast<unsigned>(header.feedback_seq), static_cast<unsigned>(header.mcu_tick_us),
+                 static_cast<unsigned>(header.mcu_boot_id), static_cast<unsigned>(session_.host_session),
+                 static_cast<unsigned>(header.accepted_host_session), static_cast<unsigned>(header.status_flags),
+                 static_cast<unsigned>(ecat_.LastWkc()), static_cast<unsigned>(ecat_.ExpectedWkc()));
+
+    DUST_LOG_DBG("ecat_remote",
+                 "seq=%u tick_us=%u axis=%.3f/%.3f/%.3f/%.3f ctrl=0x%04x protocol=%u status=0x%02x",
+                 static_cast<unsigned>(remote.source_seq), static_cast<unsigned>(remote.sample_tick_us),
+                 static_cast<double>(remote.axis[0]), static_cast<double>(remote.axis[1]),
+                 static_cast<double>(remote.axis[2]), static_cast<double>(remote.axis[3]),
+                 static_cast<unsigned>(remote.controls), static_cast<unsigned>(remote.protocol),
+                 static_cast<unsigned>(remote.status));
+
+    DUST_LOG_DBG("ecat_imu",
+                 "seq=%u tick_us=%u quat=%.3f/%.3f/%.3f/%.3f gyro=%.2f/%.2f/%.2f accel=%.2f/%.2f/%.2f flags=0x%02x",
+                 static_cast<unsigned>(imu.source_seq), static_cast<unsigned>(imu.sample_tick_us),
+                 static_cast<double>(imu.quaternion[0]), static_cast<double>(imu.quaternion[1]),
+                 static_cast<double>(imu.quaternion[2]), static_cast<double>(imu.quaternion[3]),
+                 static_cast<double>(imu.gyro[0]), static_cast<double>(imu.gyro[1]), static_cast<double>(imu.gyro[2]),
+                 static_cast<double>(imu.accel[0]), static_cast<double>(imu.accel[1]), static_cast<double>(imu.accel[2]),
+                 static_cast<unsigned>(imu.flags));
+
+    DUST_LOG_DBG("ecat_motor",
+                 "omega=%.2f/%.2f/%.2f/%.2f current=%.2f/%.2f/%.2f/%.2f status=0x%04x/0x%04x/0x%04x/0x%04x",
+                 static_cast<double>(motor[0].omega), static_cast<double>(motor[1].omega),
+                 static_cast<double>(motor[2].omega), static_cast<double>(motor[3].omega),
+                 static_cast<double>(motor[0].current), static_cast<double>(motor[1].current),
+                 static_cast<double>(motor[2].current), static_cast<double>(motor[3].current),
+                 static_cast<unsigned>(motor[0].status), static_cast<unsigned>(motor[1].status),
+                 static_cast<unsigned>(motor[2].status), static_cast<unsigned>(motor[3].status));
+
+    return true;
+}
+
+/**
+ * @brief 任务单拍：发一帧、收一帧
  *
  * 只走正常路径，失败一律返回 Retry，处置交给 OnRetry。
  *
@@ -237,50 +226,17 @@ static init::Thread::TaskResult Task(void* context)
         return init::Thread::TaskResult::Retry;
     }
 
-    UpdateCommand();
-
-    if (!ecat_.Send())
+    if (!Tx())
     {
         DUST_LOG_WRN("ecat: task fail: send failed");
         return init::Thread::TaskResult::Retry;
     }
 
-    if (ecat_.Read() < 0)
+    if (!Rx())
     {
         DUST_LOG_WRN("ecat: task fail: read failed");
         return init::Thread::TaskResult::Retry;
     }
-
-    const PdoInputs& inputs = ecat_.InputsRef();
-    if (!ParseFeedback(inputs))
-    {
-        // 业务包错误不重建链路，继续收下一拍。
-        return init::Thread::TaskResult::Continue;
-    }
-
-    const auto& header = inputs.header;
-    const auto& remote = inputs.remote;
-    const auto& imu       = inputs.imu;
-
-    PublishFeedback(inputs);
-
-    DUST_LOG_DBG("ethercat",
-                 "seq=%u tick_us=%u boot=0x%08x applied=%u session=%u accepted=%u status=0x%04x "
-                 "remote=%u axis=%.3f/%.3f/%.3f/%.3f ctrl=0x%04x "
-                 "imu=%u quat=%.3f/%.3f/%.3f/%.3f gyro=%.2f/%.2f/%.2f wkc=%u/%u",
-                 static_cast<unsigned>(header.feedback_seq), static_cast<unsigned>(header.mcu_tick_us),
-                 static_cast<unsigned>(header.mcu_boot_id), static_cast<unsigned>(header.applied_command_seq),
-                 static_cast<unsigned>(host_session_), static_cast<unsigned>(header.accepted_host_session),
-                 static_cast<unsigned>(header.status_flags),
-                 static_cast<unsigned>(remote.source_seq),
-                 static_cast<double>(remote.axis[0]), static_cast<double>(remote.axis[1]),
-                 static_cast<double>(remote.axis[2]), static_cast<double>(remote.axis[3]),
-                 static_cast<unsigned>(remote.controls),
-                 static_cast<unsigned>(imu.source_seq),
-                 static_cast<double>(imu.quaternion[0]), static_cast<double>(imu.quaternion[1]),
-                 static_cast<double>(imu.quaternion[2]), static_cast<double>(imu.quaternion[3]),
-                 static_cast<double>(imu.gyro[0]), static_cast<double>(imu.gyro[1]), static_cast<double>(imu.gyro[2]),
-                 static_cast<unsigned>(ecat_.LastWkc()), static_cast<unsigned>(ecat_.ExpectedWkc()));
 
     return init::Thread::TaskResult::Continue;
 }
