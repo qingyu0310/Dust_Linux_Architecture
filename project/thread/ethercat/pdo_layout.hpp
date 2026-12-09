@@ -2,7 +2,7 @@
  * @file pdo_layout.hpp
  * @author qingyu
  * @brief 上位机 PDO 协议 v1 整帧布局 —— RxPDO / TxPDO 各 256 B packed 组装
- * @version 1.3
+ * @version 1.9
  * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
@@ -27,17 +27,15 @@ namespace thread::ethercat
 {
 
 using topic::ecat_rx_pdo::DjiMotorFeedback;
+using topic::ecat_rx_pdo::GimbalFeedback;
 using topic::ecat_rx_pdo::ImuFeedback;
 using topic::ecat_rx_pdo::RemoteFeedback;
 using topic::ecat_tx_pdo::ChassisCommand;
+using topic::ecat_tx_pdo::CommandHeader;
+using topic::ecat_tx_pdo::GimbalCommand;
+using topic::ecat_tx_pdo::kProtoMajor;
 
-constexpr uint32_t kFeedbackMagic  = 0x31424450;  // "PDB1"，小端读为 50 44 42 31
-constexpr uint32_t kCommandMagic   = 0x31434D43;  // "CMC1"
-constexpr uint16_t kProtoMajor     = 1;
-constexpr uint16_t kProtoMinor     = 0;
-constexpr uint16_t kSlotMapVersion = 1;
-constexpr uint16_t kPdoBytes       = 256;
-constexpr uint32_t kLeaseUs        = 100000;      // 租约 100 ms，与从站停更判定同量级
+constexpr uint32_t kFeedbackMagic = 0x31424450;  // "PDB1"，小端读为 50 44 42 31
 
 #pragma pack(push, 1)
 
@@ -56,39 +54,6 @@ struct FeedbackHeader
     uint16_t status_flags;           // bit0=已接纳会话
 };
 
-/**
- * @brief RxPDO 命令头（偏移 0，23 B）
- */
-struct CommandHeader
-{
-    uint32_t magic;                  // 必须 0x31434D43（"CMC1"）
-    uint16_t proto_major;            // 1
-    uint16_t proto_minor;            // 0
-    uint16_t byte_length;            // 必须 256
-    uint16_t slot_map_version;       // 必须 1
-    uint16_t host_session;           // 主机会话号，会话生命周期内不变
-    uint32_t lease_us;               // 租约上限 µs
-    uint32_t compute_time_us;        // 主站控制计算耗时，诊断用
-    uint8_t  flags;                  // 1=允许从站发送控制指令，0=不允许
-
-    /**
-     * @brief 按协议 v1 填命令头
-     * @param session 主机会话号
-     */
-    void Fill(uint16_t session)
-    {
-        magic            = kCommandMagic;
-        proto_major      = kProtoMajor;
-        proto_minor      = kProtoMinor;
-        byte_length      = kPdoBytes;
-        slot_map_version = kSlotMapVersion;
-        host_session     = session;
-        lease_us         = kLeaseUs;
-        compute_time_us  = 0;
-        flags            = 1;   	// 放行：允许从站转发控制指令
-    }
-};
-
 // 帧内偏移（整帧布局归本层，topic 只描述自己那块）
 static constexpr uint16_t kRemoteOffset        = sizeof(FeedbackHeader);
 static constexpr uint16_t kImuOffset           = kRemoteOffset + sizeof(RemoteFeedback);
@@ -97,7 +62,13 @@ static constexpr uint16_t kMotorFeedbackOffset = kImuOffset + sizeof(ImuFeedback
 static constexpr uint16_t kMotorCommandOffset  = sizeof(CommandHeader);
 
 // 全机 DJI 电机总数；当前只有底盘四个轮电机，后续其他部位的 DJI 电机加进来直接求和
-static constexpr uint8_t kDjiMotorCount = topic::chassis::kMotorSlots;
+static constexpr uint8_t  kDjiMotorCount = topic::chassis::kMotorSlots;
+
+// 达妙电机槽数
+static constexpr uint8_t  kGimbalCount = 4;
+
+static constexpr uint16_t kGimbalFeedbackOffset = kMotorFeedbackOffset + sizeof(DjiMotorFeedback) * kDjiMotorCount;
+static constexpr uint16_t kGimbalCommandOffset  = kMotorCommandOffset + sizeof(ChassisCommand);
 
 /**
  * @brief 会话/重启状态：跨帧保存的协议状态
@@ -127,11 +98,12 @@ struct RxResult
  */
 struct PdoInputs
 {
-    FeedbackHeader    header;                          // 偏移 0
-    RemoteFeedback    remote;                          // 偏移 kRemoteOffset
-    ImuFeedback       imu;                             // 偏移 kImuOffset
-    DjiMotorFeedback  motor_feedback[kDjiMotorCount];  // 偏移 kMotorFeedbackOffset，槽 0–3 对应 CAN ID 0x201–0x204
-    uint8_t           padding[106];                    // 偏移 150，补齐到 256 B
+    FeedbackHeader    header;                          	// 偏移 0
+    RemoteFeedback    remote;                          	// 偏移 kRemoteOffset
+    ImuFeedback       imu;                             	// 偏移 kImuOffset
+    DjiMotorFeedback  motor_feedback[kDjiMotorCount];  	// 偏移 kMotorFeedbackOffset，槽 0–3 对应 CAN ID 0x201–0x204
+    GimbalFeedback    gimbal_feedback[kGimbalCount];	// 偏移 kGimbalFeedbackOffset
+    uint8_t           padding[66];                    	// 补齐到 256 B
 
     /**
      * @brief 校验本帧并推进会话状态
@@ -177,9 +149,10 @@ struct PdoInputs
  */
 struct PdoOutputs
 {
-    CommandHeader     header;             // 偏移 0
-    ChassisCommand    chassis_command;    // 偏移 kMotorCommandOffset
-    uint8_t           reserved[225];      // 偏移 31
+    CommandHeader   header;                                // 偏移 0
+    ChassisCommand  chassis_command;                       // 偏移 kMotorCommandOffset
+    GimbalCommand   gimbal_command;                        // 偏移 kGimbalCommandOffset，4 × f32
+    uint8_t         reserved[205];                         // 补齐到 256 B
 
     /**
      * @brief 组一帧 RxPDO：命令头 + 底盘电流命令，预留区保持全零
@@ -202,6 +175,8 @@ struct PdoOutputs
 
 static_assert(sizeof(FeedbackHeader)    == 24, "FeedbackHeader must be 24 bytes");
 static_assert(sizeof(CommandHeader)     == 23, "CommandHeader must be 23 bytes");
+static_assert(sizeof(GimbalFeedback)   == 13, "GimbalFeedback must be 13 bytes");
+static_assert(sizeof(GimbalCommand)    == 20, "GimbalCommand must be 20 bytes");
 
 static_assert(sizeof(PdoInputs)         == 256, "TxPDO must be 256 bytes");
 static_assert(sizeof(PdoOutputs)        == 256, "RxPDO must be 256 bytes");
@@ -209,7 +184,9 @@ static_assert(sizeof(PdoOutputs)        == 256, "RxPDO must be 256 bytes");
 static_assert(offsetof(PdoInputs, remote) == kRemoteOffset, "RemoteFeedback must start at kRemoteOffset");
 static_assert(offsetof(PdoInputs, imu)    == kImuOffset, "ImuFeedback must start at kImuOffset");
 static_assert(offsetof(PdoInputs, motor_feedback) == kMotorFeedbackOffset, "DjiMotorFeedback must start at kMotorFeedbackOffset");
+static_assert(offsetof(PdoInputs, gimbal_feedback) == kGimbalFeedbackOffset, "GimbalFeedback must start at kGimbalFeedbackOffset");
 static_assert(offsetof(PdoOutputs, chassis_command)  == kMotorCommandOffset, "chassis command must start at kMotorCommandOffset");
+static_assert(offsetof(PdoOutputs, gimbal_command) == kGimbalCommandOffset, "GimbalCommand must start at kGimbalCommandOffset");
 
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "PDO requires IEEE 754 binary32");
 

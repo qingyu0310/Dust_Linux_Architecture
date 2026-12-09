@@ -2,7 +2,7 @@
  * @file trd_ethercat.cpp
  * @author qingyu
  * @brief EtherCAT 周期线程 —— 建链、上位机 PDO 协议 v1 双向收发与电机命令下发
- * @version 4.15
+ * @version 4.17
  * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include "topic/chassis/chassis.hpp"
+#include "topic/gimbal/gimbal.hpp"
 #include "drivers/communication/ethercat/ecat.hpp"
 
 namespace thread::ethercat
@@ -42,6 +43,7 @@ static Config MainConfig()
 
 static SessionState session_ {}; 	// 跨帧会话状态
 static Subscriber<chassis::Command> command_sub_ {chassis::command_channel_}; 	// 命令订阅者（过期判定在 Channel 内）
+static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::command_channel_};   	// 云台命令订阅者
 
 static bool     chassis_command_active_ = false;  // 底盘命令当前是否生效（只用于跳变日志）
 static bool     feedback_invalid_       = false;  // 上一帧反馈是否校验失败（只用于跳变日志）
@@ -80,6 +82,16 @@ static bool Tx()
     outputs = {};
     outputs.Fill(command, session_.host_session);
 
+    gimbal::Command gimbal_command {};
+    const bool gimbal_fresh = gimbal_sub_.TakeLatest(gimbal_command) == Take::Ok;
+
+    for (uint8_t i = 0; i < kGimbalCount; ++i)
+    {
+        // 力矩按通道时效归零；命令状态不随超时清零，保持到下一次下达
+        outputs.gimbal_command.torque[i] = gimbal_fresh ? gimbal_command.torque[i] : 0.0f;
+        outputs.gimbal_command.cmd[i]    = static_cast<uint8_t>(gimbal_command.cmd[i]);
+    }
+
     DUST_LOG_DBG("ecat_tx_header",
                  "magic=0x%08x proto=%u.%u len=%u slot=%u session=%u lease=%u flags=0x%02x compute_us=%u",
                  static_cast<unsigned>(outputs.header.magic),
@@ -93,6 +105,14 @@ static bool Tx()
                  fresh ? 1U : 0U,
                  static_cast<int>(outputs.chassis_command.current[0]), static_cast<int>(outputs.chassis_command.current[1]),
                  static_cast<int>(outputs.chassis_command.current[2]), static_cast<int>(outputs.chassis_command.current[3]));
+
+    DUST_LOG_DBG("ecat_tx_gimbal",
+                 "fresh=%u torque=%.2f/%.2f/%.2f/%.2f cmd=%u/%u/%u/%u",
+                 gimbal_fresh ? 1U : 0U,
+                 static_cast<double>(outputs.gimbal_command.torque[0]), static_cast<double>(outputs.gimbal_command.torque[1]),
+                 static_cast<double>(outputs.gimbal_command.torque[2]), static_cast<double>(outputs.gimbal_command.torque[3]),
+                 static_cast<unsigned>(outputs.gimbal_command.cmd[0]), static_cast<unsigned>(outputs.gimbal_command.cmd[1]),
+                 static_cast<unsigned>(outputs.gimbal_command.cmd[2]), static_cast<unsigned>(outputs.gimbal_command.cmd[3]));
 
     return ecat_.Send();
 }
@@ -167,10 +187,15 @@ static bool Rx()
 
     PublishFeedback(inputs);
 
-    const auto& header = inputs.header;
-    const auto& remote = inputs.remote;
-    const auto& imu       = inputs.imu;
-    const auto& motor  = inputs.motor_feedback;
+    gimbal::Feedback gimbal_feedback {};
+    gimbal_feedback.Fill(inputs.remote, inputs.imu, inputs.gimbal_feedback);
+    gimbal::feedback_channel_.Publish(gimbal_feedback);
+
+    const auto& header 			= inputs.header;
+    const auto& remote 			= inputs.remote;
+    const auto& imu       			= inputs.imu;
+    const auto& motor  	= inputs.motor_feedback;
+	const auto& gimbal_motor = inputs.gimbal_feedback;
 
     DUST_LOG_DBG("ecat_header",
                  "seq=%u tick_us=%u boot=0x%08x session=%u accepted=%u status=0x%04x wkc=%u/%u",
@@ -204,6 +229,17 @@ static bool Rx()
                  static_cast<double>(motor[2].current), static_cast<double>(motor[3].current),
                  static_cast<unsigned>(motor[0].status), static_cast<unsigned>(motor[1].status),
                  static_cast<unsigned>(motor[2].status), static_cast<unsigned>(motor[3].status));
+
+    DUST_LOG_DBG("ecat_gimbal",
+                 "st=%u/%u/%u/%u pos=%.3f/%.3f/%.3f/%.3f omega=%.2f/%.2f/%.2f/%.2f torque=%.2f/%.2f/%.2f/%.2f",
+                 static_cast<unsigned>(gimbal_motor[0].status), static_cast<unsigned>(gimbal_motor[1].status),
+                 static_cast<unsigned>(gimbal_motor[2].status), static_cast<unsigned>(gimbal_motor[3].status),
+                 static_cast<double>(gimbal_motor[0].position), static_cast<double>(gimbal_motor[1].position),
+                 static_cast<double>(gimbal_motor[2].position), static_cast<double>(gimbal_motor[3].position),
+                 static_cast<double>(gimbal_motor[0].omega), static_cast<double>(gimbal_motor[1].omega),
+                 static_cast<double>(gimbal_motor[2].omega), static_cast<double>(gimbal_motor[3].omega),
+                 static_cast<double>(gimbal_motor[0].torque), static_cast<double>(gimbal_motor[1].torque),
+                 static_cast<double>(gimbal_motor[2].torque), static_cast<double>(gimbal_motor[3].torque));
 
     return true;
 }

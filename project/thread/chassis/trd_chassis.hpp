@@ -29,21 +29,21 @@ constexpr float kFricANeg[kMotorCount]     = { 0.31649f, 0.28193f, 0.47052f, 0.5
 constexpr float kFricBNeg[kMotorCount]     = { 0.02408f, 0.02293f, 0.04561f, 0.02563f };  // 反转黏性
 
 // 静摩擦（起转电流，低速时取代库仑值，随转速衰减）
-constexpr float kFricStatic[kMotorCount]    = { 0.65f, 0.63f, 0.84f, 0.74f };  // 正转起转
-constexpr float kFricStaticNeg[kMotorCount] = { 0.44f, 0.53f, 1.15f, 0.68f };  // 反转起转
+constexpr float kFricStatic[kMotorCount]    = { 0.65f, 0.63f, 0.84f, 0.74f };  			  // 正转起转
+constexpr float kFricStaticNeg[kMotorCount] = { 0.44f, 0.53f, 1.15f, 0.68f };  			  // 反转起转
 
-constexpr float kFricSmooth         = 0.5f;   // 静摩擦随实际转速衰减的宽度 rad/s
-constexpr float kFricStaticSmooth   = 0.05f;  // 方向项平滑宽度 rad/s，几乎阶跃
+constexpr float kFricSmooth         = 0.5f;   	// 静摩擦随实际转速衰减的宽度 rad/s
+constexpr float kFricStaticSmooth   = 0.05f;  	// 方向项平滑宽度 rad/s，几乎阶跃
 
 // 等效惯量（辨识结果，单位 A/(rad/s^2)）
 constexpr float kJEq[kMotorCount]   = { 0.01816f, 0.01951f, 0.01997f, 0.01881f };
 
 // 速度 PI 设计目标：J*s^2+(b+Kp)*s+Ki = J*(s+wn)^2，b 取正反向均值
-constexpr float kSpeedLoopWn        = 10.0f;   // 自然角频率 rad/s
-constexpr float kStopTarget         = 0.05f;   // 目标转速低于此值视为停车，清积分 rad/s
-constexpr float kSpeedLoopZeta      = 1.0f;    // 名义线性模型临界阻尼
-constexpr float kControlCurrentMax  = 5.0f;    // PI 与前馈相加后的总电流限幅 A
-constexpr float kIntegralCurrentMax = 2.0f;    // 积分补偿限幅 A
-constexpr float kAccelLimit         = 200.0f;  // 加速度前馈限幅 rad/s^2，抑制阶跃尖峰
+constexpr float kSpeedLoopWn        = 10.0f;   	// 自然角频率 rad/s
+constexpr float kStopTarget         = 0.05f;   	// 目标转速低于此值视为停车，清积分 rad/s
+constexpr float kSpeedLoopZeta      = 1.0f;    	// 名义线性模型临界阻尼
+constexpr float kControlCurrentMax  = 5.0f;    	// PI 与前馈相加后的总电流限幅 A
+constexpr float kIntegralCurrentMax = 2.0f;    	// 积分补偿限幅 A
+constexpr float kAccelLimit         = 200.0f;  	// 加速度前馈限幅 rad/s^2，抑制阶跃尖峰
 
 } // namespace thread::chassis

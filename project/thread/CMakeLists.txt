@@ -21,6 +21,11 @@ if(CONFIG_TRD_CHASSIS)
     target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/chassis)
 endif()
 
+if(CONFIG_TRD_GIMBAL)
+    target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gimbal/trd_gimbal.cpp)
+    target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gimbal)
+endif()
+
 if(CONFIG_TRD_ROS2)
     find_package(rclcpp REQUIRED)
     find_package(std_msgs REQUIRED)

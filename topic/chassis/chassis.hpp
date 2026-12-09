@@ -2,7 +2,7 @@
  * @file chassis.hpp
  * @author qingyu
  * @brief 底盘数据报文 —— 底盘控制线程与 EtherCAT 线程之间的上下行数据契约
- * @version 0.9
+ * @version 1.0
  * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
@@ -22,7 +22,7 @@
  * # 报文布局
  *
  * - 下行：四轮目标电流（8 B），写入 RxPDO 电机命令区（偏移 23），其余全零。
- * - 上行：TxPDO 的遥控反馈 + 4 槽 × 12 B 电机反馈，直接复用线格式结构体。
+ * - 上行：TxPDO 的遥控反馈 + 4 槽 × 9 B 电机反馈，直接复用线格式结构体。
  */
 
 #pragma once
@@ -38,10 +38,10 @@ namespace topic::chassis
 
 using namespace ecat_rx_pdo;
 
-constexpr uint8_t kMotorSlots       = 4;        // 电机槽位数（四个 C620）
-constexpr float   kCurrentRawPerAmp = 819.2f;   // 电流 A → C620 原始值（±20 A ↔ ±16384）
-constexpr float   kCurrentRawLimit  = 16384.0f; // C620 原始值上限
-constexpr auto    kCommandTimeout   = std::chrono::milliseconds(100);  // 命令停更超时
+constexpr uint8_t kMotorSlots       = 4;        		// 电机槽位数（四个 C620）
+constexpr float   kCurrentRawPerAmp = 819.2f;   		// 电流 A → C620 原始值（±20 A ↔ ±16384）
+constexpr float   kCurrentRawLimit  = 16384.0f; 		// C620 原始值上限
+constexpr auto    kCommandTimeout  = std::chrono::milliseconds(100);  		// 命令停更超时
 
 #pragma pack(push, 1)
 
