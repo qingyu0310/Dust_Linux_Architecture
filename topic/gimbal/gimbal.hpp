@@ -41,7 +41,6 @@ constexpr uint8_t kMotorSlots = 4;   // 云台达妙电机槽数（大 yaw / 小
  */
 enum class Cmd : uint8_t
 {
-    None    = 0,   			// 无命令
     Normal  = 1,   			// 正常处理：按目标力矩出力
     Enable  = 2,   			// 请求使能：下位机停发空包，单独执行使能
     Disable = 3,   			// 请求失能：下位机停发空包，单独执行失能

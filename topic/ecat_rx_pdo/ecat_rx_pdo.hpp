@@ -2,7 +2,7 @@
  * @file ecat_rx_pdo.hpp
  * @author qingyu
  * @brief EtherCAT RxPDO 反馈线格式：下位机 → 上位机的遥控 / IMU / DJI / 达妙电机
- * @version 0.6
+ * @version 0.7
  * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
@@ -87,11 +87,22 @@ struct DjiMotorFeedback
 };
 
 /**
+ * @brief 达妙电机状态（反馈块 status 字段）
+ */
+enum class DmState : uint8_t
+{
+    Unpowered = 0,                  // 未上电：无反馈（超时）
+    Disabled  = 1,                  // 已反馈，但处于失能态
+    Enabled   = 2,                  // 已使能
+    Error     = 3,                  // 错误（具体错误码见驱动）
+};
+
+/**
  * @brief TxPDO 达妙电机反馈（每槽 13 B，共 4 槽）
  */
 struct GimbalFeedback
 {
-    uint8_t status;                  // 0=未上电（无反馈）；1=失能；2=使能；3=错误（槽位 = 数组下标）
+    DmState status;                  // 电机状态（槽位 = 数组下标）
     float   position;                // 输出轴角度 rad
     float   omega;                   // 输出轴角速度 rad/s
     float   torque;                  // 实际力矩 N·m

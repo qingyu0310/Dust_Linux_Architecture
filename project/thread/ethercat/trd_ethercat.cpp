@@ -2,7 +2,7 @@
  * @file trd_ethercat.cpp
  * @author qingyu
  * @brief EtherCAT 周期线程 —— 建链、上位机 PDO 协议 v1 双向收发与电机命令下发
- * @version 4.17
+ * @version 4.20
  * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
@@ -26,27 +26,16 @@ namespace thread::ethercat
 using namespace drivers::ethercat;
 using namespace topic;
 
-static Ecat<PdoOutputs, PdoInputs> ecat_ {};
 static init::Thread thread_ {};
 
-/**
- * @brief 主站配置：临时指定 enp3s0 试口
- * @return 主站配置
- */
-static Config MainConfig()
-{
-    Config config;
-    config.interface_name = "enp3s0";
+static Config config_ {};   						// 主站配置：网口 enp3s0，在 thread_init 里填
+static Ecat<PdoOutputs, PdoInputs> ecat_ {};
 
-    return config;
-}
+static SessionState session_ {}; 					// 跨帧会话状态
+static Subscriber<chassis::Command> command_sub_ {chassis::command_channel_}; 		// 命令订阅者（过期判定在 Channel 内）
+static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::command_channel_};   		// 云台命令订阅者
 
-static SessionState session_ {}; 	// 跨帧会话状态
-static Subscriber<chassis::Command> command_sub_ {chassis::command_channel_}; 	// 命令订阅者（过期判定在 Channel 内）
-static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::command_channel_};   	// 云台命令订阅者
-
-static bool     chassis_command_active_ = false;  // 底盘命令当前是否生效（只用于跳变日志）
-static bool     feedback_invalid_       = false;  // 上一帧反馈是否校验失败（只用于跳变日志）
+static bool feedback_invalid_ = false;  			// 上一帧反馈是否校验失败（只用于跳变日志）
 
 /**
  * @brief 组一帧 RxPDO 并发送
@@ -57,40 +46,34 @@ static bool     feedback_invalid_       = false;  // 上一帧反馈是否校验
  */
 static bool Tx()
 {
-    chassis::Command command {};
-    const bool fresh = command_sub_.TakeLatest(command) == Take::Ok;
+    chassis::Command chassis_command {};
+    gimbal::Command  gimbal_command  {};
 
-    if (!fresh)
+    bool chassis_fresh = false;
+    bool gimbal_fresh  = false;
+
+    chassis_fresh = command_sub_.TakeLatest(chassis_command) == Take::Ok;
+    if (!chassis_fresh)
     {
-        command = {};  // 从未收到或已过期：四路归零
+        chassis_command = {};  // 从未收到或已过期：四路归零
+        DUST_LOG_DBG("ecat_tx_chassis", "no fresh chassis command, current zeroed");
     }
 
-    if (fresh != chassis_command_active_)
+    gimbal_fresh = gimbal_sub_.TakeLatest(gimbal_command) == Take::Ok;
+    if (!gimbal_fresh)
     {
-        chassis_command_active_ = fresh;
-        if (fresh)
+        // 力矩按通道时效归零；命令状态不随超时清零，保持到下一次下达
+        for (uint8_t i = 0; i < kGimbalCount; ++i)
         {
-            DUST_LOG_INF("ecat: chassis command active");
+            gimbal_command.torque[i] = 0.0f;
         }
-        else
-        {
-            DUST_LOG_WRN("ecat: chassis command expired, current zeroed");
-        }
+
+        DUST_LOG_DBG("ecat_tx_gimbal", "no fresh gimbal command, torque zeroed");
     }
 
     auto& outputs = ecat_.OutputsRef();
     outputs = {};
-    outputs.Fill(command, session_.host_session);
-
-    gimbal::Command gimbal_command {};
-    const bool gimbal_fresh = gimbal_sub_.TakeLatest(gimbal_command) == Take::Ok;
-
-    for (uint8_t i = 0; i < kGimbalCount; ++i)
-    {
-        // 力矩按通道时效归零；命令状态不随超时清零，保持到下一次下达
-        outputs.gimbal_command.torque[i] = gimbal_fresh ? gimbal_command.torque[i] : 0.0f;
-        outputs.gimbal_command.cmd[i]    = static_cast<uint8_t>(gimbal_command.cmd[i]);
-    }
+    outputs.Fill(chassis_command, gimbal_command, session_.host_session);
 
     DUST_LOG_DBG("ecat_tx_header",
                  "magic=0x%08x proto=%u.%u len=%u slot=%u session=%u lease=%u flags=0x%02x compute_us=%u",
@@ -102,7 +85,7 @@ static bool Tx()
 
     DUST_LOG_DBG("ecat_tx_command",
                  "fresh=%u current=%d/%d/%d/%d",
-                 fresh ? 1U : 0U,
+                 chassis_fresh ? 1U : 0U,
                  static_cast<int>(outputs.chassis_command.current[0]), static_cast<int>(outputs.chassis_command.current[1]),
                  static_cast<int>(outputs.chassis_command.current[2]), static_cast<int>(outputs.chassis_command.current[3]));
 
@@ -162,14 +145,12 @@ static bool Rx()
                     static_cast<unsigned>(inputs.header.proto_major), static_cast<unsigned>(inputs.header.proto_minor));
         feedback_invalid_ = false;
     }
-
     if (result.boot_changed)
     {
         DUST_LOG_WRN("ecat: slave restarted boot=0x%08x", static_cast<unsigned>(session_.boot_id));
         DUST_LOG_INF("ecat: new host session=%u command_seq=%u",
                      static_cast<unsigned>(session_.host_session), static_cast<unsigned>(session_.command_seq));
     }
-
     if (result.accepted_changed)
     {
         if (result.accepted)
@@ -221,7 +202,7 @@ static bool Rx()
                  static_cast<double>(imu.accel[0]), static_cast<double>(imu.accel[1]), static_cast<double>(imu.accel[2]),
                  static_cast<unsigned>(imu.flags));
 
-    DUST_LOG_DBG("ecat_motor",
+    DUST_LOG_DBG("ecat_chassis",
                  "omega=%.2f/%.2f/%.2f/%.2f current=%.2f/%.2f/%.2f/%.2f status=0x%04x/0x%04x/0x%04x/0x%04x",
                  static_cast<double>(motor[0].omega), static_cast<double>(motor[1].omega),
                  static_cast<double>(motor[2].omega), static_cast<double>(motor[3].omega),
@@ -306,7 +287,7 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
 
     try
     {
-        if (!ecat_.Init(MainConfig()))
+        if (!ecat_.Init(config_))
         {
             DUST_LOG_ERR("ecat: bring-up failed on %s", ecat_.InterfaceName().c_str());
         }
@@ -326,7 +307,9 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
  */
 bool thread_init()
 {
-    while (!ecat_.Init(MainConfig()))
+    config_.interface_name = "enp3s0";
+
+    while (!ecat_.Init(config_))
     {
         DUST_LOG_ERR("ecat: init failed, retry in 1000 ms");
         std::this_thread::sleep_for(DUST_MSEC(1000));

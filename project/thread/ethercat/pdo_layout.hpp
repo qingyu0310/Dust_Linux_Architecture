@@ -2,7 +2,7 @@
  * @file pdo_layout.hpp
  * @author qingyu
  * @brief 上位机 PDO 协议 v1 整帧布局 —— RxPDO / TxPDO 各 256 B packed 组装
- * @version 1.9
+ * @version 2.0
  * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
@@ -22,6 +22,7 @@
 #include "topic/chassis/chassis.hpp"
 #include "topic/ecat_rx_pdo/ecat_rx_pdo.hpp"
 #include "topic/ecat_tx_pdo/ecat_tx_pdo.hpp"
+#include "topic/gimbal/gimbal.hpp"
 
 namespace thread::ethercat
 {
@@ -155,16 +156,23 @@ struct PdoOutputs
     uint8_t         reserved[205];                         // 补齐到 256 B
 
     /**
-     * @brief 组一帧 RxPDO：命令头 + 底盘电流命令，预留区保持全零
+     * @brief 组一帧 RxPDO：命令头 + 底盘电流命令 + 云台力矩命令，预留区保持全零
      * @param command      底盘命令（四路 C620 原始值）
+     * @param gimbal       云台命令（四槽力矩 + 命令状态）
      * @param host_session 主机会话号
      */
-    void Fill(const topic::chassis::Command& command, uint16_t host_session)
+    void Fill(const topic::chassis::Command& command, const topic::gimbal::Command& gimbal, uint16_t host_session)
     {
         const auto begin = std::chrono::steady_clock::now();
 
         header.Fill(host_session);
         std::memcpy(chassis_command.current, command.current, sizeof(chassis_command.current));
+
+        for (uint8_t i = 0; i < kGimbalCount; ++i)
+        {
+            gimbal_command.torque[i] = gimbal.torque[i];
+            gimbal_command.cmd[i]    = static_cast<uint8_t>(gimbal.cmd[i]);
+        }
 
         const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin).count();
         header.compute_time_us = static_cast<uint32_t>(elapsed);

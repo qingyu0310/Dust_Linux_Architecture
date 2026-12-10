@@ -19,6 +19,8 @@ namespace thread::gimbal
 {
 
 constexpr uint8_t kMotorCount = 4;                		 	// 云台电机数
+
+inline float gimbal_disable = 0.0f;   // 1 = 持续给四颗电机发失能命令
 constexpr float   kDegToRad   = 0.017453292519943295f;  	// 度 → 弧度
 constexpr float   kControlDT  = 0.001f;            			// 控制周期 s
 
@@ -48,7 +50,7 @@ constexpr MotorSpec kMotorSpecs[kMotorCount] = {
     {4.0f, 10.0f, -3.14159265f, 3.14159265f},              		 // 大 yaw：连续
     {4.0f, 10.0f, -3.14159265f, 3.14159265f},              		 // 小 yaw：连续
     {7.0f,  1.0f, -20.0f * kDegToRad, 60.0f * kDegToRad},        // 上 pitch：[-20°, 60°]
-    {7.0f,  1.0f,   0.0f * kDegToRad, 80.0f * kDegToRad},        // 下 pitch：[0°, 80°]
+    {4.0f,  1.0f,   0.0f * kDegToRad, 80.0f * kDegToRad},        // 下 pitch：[0°, 80°]
 };
 
 // 各槽位置环增益（ki 均为 0）

@@ -23,6 +23,7 @@ __pycache__/
 
 # 编辑器与 IDE
 .idea/
+.claude/
 *.swp
 *.swo
 *~
