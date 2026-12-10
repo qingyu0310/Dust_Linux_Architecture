@@ -1,14 +1,14 @@
 /**
  * @file trd_gimbal.cpp
  * @author qingyu
- * @brief 云台线程 —— 达妙电机控制骨架（反馈读取与力矩下发待实现）
- * @version 0.14
- * @date 2026-12-09
+ * @brief 云台线程 —— 达妙电机组调度（状态检查、重试使能、命令下发）
+ * @version 0.16
+ * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
  *
- * 控制律在上位机：yaw 协同、pitch 目标平滑与重力补偿都在这里算，
- * 从站只负责按槽位把力矩经 CAN 发给四颗达妙电机。
+ * 电机组能力在 modules::gimbal::DmMotorGroup；本线程只管调度：
+ * 调试失能、SA 门禁、周期任务与重试钩子。
  */
 
 #include "Init_entry.hpp"
@@ -31,22 +31,20 @@ using namespace topic::gimbal;
 using namespace topic::ecat_rx_pdo;
 
 static init::Thread thread_ {};
-static Pid pid_[kMotorCount] {};   // 各槽位置环
+static Pid pid_[kMotorCount] {};   									 // 各槽位置环
 
-static Subscriber<Feedback> sub_ {feedback_channel_};  // 反馈订阅者
+static Subscriber<Feedback> sub_ {feedback_channel_};  		// 反馈订阅者
 
-static bool error_latched_[kMotorCount] {};  // 该槽出现过错误：此后力矩恒 0
+static modules::gimbal::DmMotorGroup<kMotorCount> motors_ {command_channel_, sub_, kMotorSpecs};  	// 达妙电机组
 
-static std::mutex var_mutex_;       			// gimbal_disable 的 shell 访问锁
-static uint8_t    retry_slot_ = 0;  			// 触发 Retry 的槽，OnRetry 只处理它
-
-constexpr uint8_t kBadFrames = 10;              // 连续这么多拍异常才判失能/掉电
-static uint8_t    bad_frames_[kMotorCount] {};  // 各槽连续异常拍数
+static std::mutex var_mutex_;       								// shell_cmd_ 的 shell 访问锁
+static uint8_t    shell_cmd_  = 0;  								// 1 = 持续给四颗电机发失能命令
+static uint8_t    retry_slot_ = 0;  								// 触发 Retry 的槽，OnRetry 只处理它
 
 /**
- * @brief 任务单拍：检查电机状态，正常时发送空包（零力矩、正常模式）
+ * @brief 任务单拍：调度电机组的状态检查与命令下发
  *
- * 有槽失能或掉电返回 Retry，由 OnRetry 重新使能；错误槽锁存后力矩恒 0。
+ * 调试失能 / SA 门禁在线程处理；失能或掉电由 Check() 判定，返回 Retry 交给 OnRetry。
  *
  * @param context 未使用
  * @return Continue=正常；Retry=交给 OnRetry 处置
@@ -55,24 +53,25 @@ static init::Thread::TaskResult Task(void* context)
 {
     (void)context;
 
-    float disable = 0.0f;
+    uint8_t disable = 0;
 
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
-        disable = gimbal_disable;
+        disable = shell_cmd_;
     }
 
-    // 调试变量置 1：停止一切输出，持续下发失能命令
-    if (disable >= 1.0f)
-    {
-        Command command {};
+    float torque[kMotorCount] {};
+    Cmd   cmd[kMotorCount] {};
 
+    // 调试变量置 1：持续下发失能命令
+    if (disable != 0)
+    {
         for (uint8_t i = 0; i < kMotorCount; ++i)
         {
-            command.cmd[i]    = Cmd::Disable;
-            command.torque[i] = 0.0f;
+            cmd[i] = Cmd::Disable;
         }
-        command_channel_.Publish(command);
+
+        motors_.Publish(torque, cmd);
 
         return init::Thread::TaskResult::Continue;
     }
@@ -83,61 +82,22 @@ static init::Thread::TaskResult Task(void* context)
     // SA 未开：不检查状态、不重试，只发空包
     if (!feedback.remote.IsOn(Control::Robot))
     {
-        Command command {};
-
         for (uint8_t i = 0; i < kMotorCount; ++i)
         {
-            command.cmd[i] = Cmd::Normal;
+            cmd[i] = Cmd::Normal;
         }
-        command_channel_.Publish(command);
+
+        motors_.Publish(torque, cmd);
 
         return init::Thread::TaskResult::Continue;
     }
 
-    bool need_enable = false;
+    const auto status = motors_.Check();
 
-    for (uint8_t i = 0; i < kMotorCount; ++i)
+    if (status.need_enable)
     {
-        const DmState status = feedback.motor[i].status;
+        retry_slot_ = status.slot;
 
-        if (status == DmState::Error)
-        {
-            bad_frames_[i] = 0;
-
-            if (!error_latched_[i])
-            {
-                error_latched_[i] = true;
-                DUST_LOG_ERR("gimbal slot%u error, torque locked to 0", static_cast<unsigned>(i));
-            }
-
-            continue;
-        }
-
-        if (status == DmState::Disabled || status == DmState::Unpowered)
-        {
-            if (bad_frames_[i] < kBadFrames)
-            {
-                ++bad_frames_[i];
-            }
-
-            if (bad_frames_[i] >= kBadFrames)
-            {
-                if (!need_enable)
-                {
-                    retry_slot_ = i;   // 只记第一个稳定异常的槽
-                }
-
-                need_enable = true;
-            }
-
-            continue;
-        }
-
-        bad_frames_[i] = 0;   // 使能态：清异常计数
-    }
-
-    if (need_enable)
-    {
         DUST_LOG_WRN("gimbal retry: st=%u/%u/%u/%u (0=未上电 1=失能 2=使能 3=错误)",
                      static_cast<unsigned>(feedback.motor[0].status), static_cast<unsigned>(feedback.motor[1].status),
                      static_cast<unsigned>(feedback.motor[2].status), static_cast<unsigned>(feedback.motor[3].status));
@@ -145,128 +105,40 @@ static init::Thread::TaskResult Task(void* context)
         return init::Thread::TaskResult::Retry;
     }
 
-    Command command {};
-
     for (uint8_t i = 0; i < kMotorCount; ++i)
     {
-        command.cmd[i]    = Cmd::Normal;
-        command.torque[i] = error_latched_[i] ? 0.0f : 0.0f;   // 控制律接入后替换为计算值
+        cmd[i] = Cmd::Normal;   // torque 留零，控制律接入后替换
     }
-    command_channel_.Publish(command);
+
+    motors_.Publish(torque, cmd);
 
     return init::Thread::TaskResult::Continue;
 }
 
 /**
- * @brief 给单个槽发一帧命令，其余槽保持"无命令"
- * @param slot   槽位
- * @param cmd    该槽命令状态
- * @param torque 该槽目标力矩 N·m
- */
-static void PublishSlot(uint8_t slot, Cmd cmd, float torque = 0.0f)
-{
-    Command command {};
-    command.cmd[slot]    = cmd;
-    command.torque[slot] = torque;
-    command_channel_.Publish(command);
-}
-
-/**
- * @brief 读最新反馈，取指定槽的电机状态
- * @param slot 槽位
- * @return 该槽状态；无反馈时为 Unpowered
- */
-static DmState SlotState(uint8_t slot)
-{
-    Feedback feedback {};
-    sub_.TakeLatest(feedback);
-
-    return feedback.motor[slot].status;
-}
-
-/**
- * @brief 使能单个云台电机
+ * @brief 任务重试：对触发重试的槽重新使能
  *
- * 阶段 1：发零力矩空包（cmd=Normal），每发一个查一次状态；
- * 阶段 2：确认失能后改发 cmd=Enable，每发一个查一次状态。
- *
- * @param slot 槽位
- * @return true=最终使能成功
+ * @param error   框架构造的异常
+ * @param thread  出故障的线程，本钩子不使用
+ * @param context 未使用
+ * @return Restart=重进任务
  */
-static bool EnableMotor(uint8_t slot)
+static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread, void* context)
 {
-    constexpr uint32_t kProbeFrames  = 50;
-    constexpr uint32_t kEnableFrames = 50;
+    (void)thread;
+    (void)context;
 
-    bool disabled = false;
+    DUST_LOG_WRN("gimbal retry: %s", error.what());
 
-    // 阶段 1：空力矩包探状态
-    for (uint32_t n = 0; n < kProbeFrames; ++n)
+    const uint8_t slot = retry_slot_;
+
+    if (!motors_.Faulted(slot))
     {
-        PublishSlot(slot, Cmd::Normal);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-
-        const DmState status = SlotState(slot);
-
-        if (status == DmState::Enabled)
-        {
-            DUST_LOG_INF("gimbal slot%u already enabled, status=%u", static_cast<unsigned>(slot), static_cast<unsigned>(status));
-            return true;
-        }
-
-        if (status == DmState::Error)
-        {
-            DUST_LOG_ERR("gimbal slot%u error, zero-torque only", static_cast<unsigned>(slot));
-            return false;
-        }
-
-        if (status == DmState::Disabled)
-        {
-            DUST_LOG_INF("gimbal slot%u disabled, switch to enable", static_cast<unsigned>(slot));
-            disabled = true;
-            break;
-        }
+        DUST_LOG_INF("gimbal slot%u enabling", static_cast<unsigned>(slot));
+        motors_.Enable(slot);
     }
 
-    if (!disabled)
-    {
-        DUST_LOG_ERR("gimbal slot%u unpowered after %u frames", static_cast<unsigned>(slot), static_cast<unsigned>(kProbeFrames));
-        return false;
-    }
-
-    // 阶段 2：使能包
-    for (uint32_t n = 0; n < kEnableFrames; ++n)
-    {
-        PublishSlot(slot, Cmd::Enable);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-
-        const DmState status = SlotState(slot);
-
-        if (status == DmState::Enabled)
-        {
-            DUST_LOG_OK("gimbal slot%u enabled", static_cast<unsigned>(slot));
-            return true;
-        }
-
-        if (status == DmState::Disabled)
-        {
-            DUST_LOG_ERR("gimbal slot%u enable rejected, status=%u", static_cast<unsigned>(slot), static_cast<unsigned>(status));
-            PublishSlot(slot, Cmd::Normal);
-            return false;
-        }
-
-        if (status == DmState::Unpowered || status == DmState::Error)
-        {
-            DUST_LOG_ERR("gimbal slot%u enable aborted, status=%u", static_cast<unsigned>(slot), static_cast<unsigned>(status));
-            PublishSlot(slot, Cmd::Normal);
-            return false;
-        }
-    }
-
-    DUST_LOG_ERR("gimbal slot%u enable timeout after %u frames", static_cast<unsigned>(slot), static_cast<unsigned>(kEnableFrames));
-    PublishSlot(slot, Cmd::Normal);
-
-    return false;
+    return RecoveryAction::Restart;
 }
 
 /**
@@ -295,47 +167,19 @@ bool thread_init()
     Feedback remote_feedback {};
     sub_.TakeLatest(remote_feedback);
 
-    if (!remote_feedback.remote.IsOn(Control::Robot))
-    {
+    if (!remote_feedback.remote.IsOn(Control::Robot)) {
         DUST_LOG_WRN("gimbal enable skipped: SA not on");
     }
     else
     {
-        for (uint8_t i = 0; i < kMotorCount; ++i)
-        {
-            EnableMotor(i);
+        for (uint8_t i = 0; i < kMotorCount; ++i) {
+            motors_.Enable(i);
         }
     }
 
     DUST_LOG_INF("gimbal ready");
 
     return true;
-}
-
-/**
- * @brief 任务重试：对失能/掉电的槽重新使能
- *
- * @param error   框架构造的异常
- * @param thread  出故障的线程，本钩子不使用
- * @param context 未使用
- * @return Restart=重进任务
- */
-static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread, void* context)
-{
-    (void)thread;
-    (void)context;
-
-    DUST_LOG_WRN("gimbal retry: %s", error.what());
-
-    const uint8_t slot = retry_slot_;
-
-    if (!error_latched_[slot])
-    {
-        DUST_LOG_INF("gimbal slot%u enabling", static_cast<unsigned>(slot));
-        EnableMotor(slot);
-    }
-
-    return RecoveryAction::Restart;
 }
 
 /**
@@ -366,9 +210,9 @@ void thread_join()
     thread_.Join();
 }
 
-REGISTER_SHELL_VAR("gimbal_disable", gimbal_disable, var_mutex_);
-
 REGISTER_INIT(thread_init, LateInit, Mid, ContinueOnFail, nullptr, "gimbal_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_start");
+
+REGISTER_SHELL_VAR("gimbal_cmd_", shell_cmd_, var_mutex_);
 
 } // namespace thread::gimbal
