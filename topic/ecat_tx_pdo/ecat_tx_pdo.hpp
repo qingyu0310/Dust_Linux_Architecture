@@ -2,8 +2,8 @@
  * @file ecat_tx_pdo.hpp
  * @author qingyu
  * @brief EtherCAT TxPDO 命令线格式：上位机 → 下位机的底盘电流 / 达妙力矩
- * @version 0.6
- * @date 2026-12-09
+ * @version 0.7
+ * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
  *
@@ -21,50 +21,35 @@
 namespace topic::ecat_tx_pdo
 {
 
-constexpr uint16_t kProtoMajor     = 1;           // 协议主版本
-constexpr uint16_t kProtoMinor     = 0;           // 协议次版本
-constexpr uint16_t kSlotMapVersion = 1;           // 槽位映射版本
-constexpr uint16_t kPdoBytes       = 256;         // 整帧长度
-constexpr uint32_t kCommandMagic   = 0x31434D43;  // "CMC1"
-constexpr uint32_t kLeaseUs        = 100000;      // 租约 100 ms
+constexpr uint16_t kPdoBytes     = 256;         // 整帧长度
+constexpr uint32_t kCommandMagic = 0x31434D43;  // "CMC1"
 
 #pragma pack(push, 1)
 
 /**
- * @brief RxPDO 命令头（偏移 0，23 B）
+ * @brief RxPDO 命令头（偏移 0，11 B）
  */
 struct CommandHeader
 {
     uint32_t magic;                  // 必须 0x31434D43（"CMC1"）
-    uint16_t proto_major;            // 1
-    uint16_t proto_minor;            // 0
     uint16_t byte_length;            // 必须 256
-    uint16_t slot_map_version;       // 必须 1
-    uint16_t host_session;           // 主机会话号，会话生命周期内不变
-    uint32_t lease_us;               // 租约上限 µs
     uint32_t compute_time_us;        // 主站控制计算耗时，诊断用
-    uint8_t  flags;                  // 1=允许从站发送控制指令，0=不允许
+    bool     flags;                  // true=允许从站发送控制指令
 
     /**
-     * @brief 按协议 v1 填命令头
-     * @param session 主机会话号
+     * @brief 填命令头
      */
-    void Fill(uint16_t session)
+    void Fill()
     {
-        magic            = kCommandMagic;
-        proto_major      = kProtoMajor;
-        proto_minor      = kProtoMinor;
-        byte_length      = kPdoBytes;
-        slot_map_version = kSlotMapVersion;
-        host_session     = session;
-        lease_us         = kLeaseUs;
-        compute_time_us  = 0;
-        flags            = 1;   // 放行：允许从站转发控制指令
+        magic           = kCommandMagic;
+        byte_length     = kPdoBytes;
+        compute_time_us = 0;
+        flags           = true;   // 放行：允许从站转发控制指令
     }
 };
 
 /**
- * @brief 底盘电流命令（RxPDO 偏移 23，8 B）：一帧 C620 控制帧，从站原样转发到 CAN 0x200
+ * @brief 底盘电流命令（RxPDO 偏移 11，8 B）：一帧 C620 控制帧，从站原样转发到 CAN 0x200
  */
 struct ChassisCommand
 {
@@ -72,7 +57,7 @@ struct ChassisCommand
 };
 
 /**
- * @brief 达妙力矩命令（RxPDO 偏移 31，4 × f32 = 16 B）
+ * @brief 达妙力矩命令（RxPDO 偏移 19，4 × f32 + 4 × u8 = 20 B）
  */
 struct GimbalCommand
 {
@@ -86,8 +71,8 @@ struct GimbalCommand
 struct Message
 {
     CommandHeader  header;             // 偏移 0
-    ChassisCommand chassis_command;    // 偏移 23
-    GimbalCommand  gimbal_command;     // 偏移 31
+    ChassisCommand chassis_command;    // 偏移 11
+    GimbalCommand  gimbal_command;     // 偏移 19
     uint8_t        padding[kPdoBytes - sizeof(CommandHeader) - sizeof(ChassisCommand) - sizeof(GimbalCommand)];  // 补齐到 256 B
 
     std::chrono::steady_clock::time_point received_at {};  // 收到时刻（不属于线格式）
@@ -96,7 +81,7 @@ struct Message
 #pragma pack(pop)
 
 static_assert(sizeof(float) == 4, "PDO requires IEEE 754 binary32");
-static_assert(sizeof(CommandHeader) == 23, "CommandHeader must be 23 bytes");
+static_assert(sizeof(CommandHeader) == 11, "CommandHeader must be 11 bytes");
 static_assert(sizeof(ChassisCommand) == 8, "ChassisCommand must be 8 bytes");
 static_assert(sizeof(GimbalCommand) == 20, "GimbalCommand must be 20 bytes");
 static_assert(offsetof(Message, received_at) == kPdoBytes, "RxPDO wire format must be 256 bytes");

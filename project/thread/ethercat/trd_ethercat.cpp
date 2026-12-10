@@ -31,7 +31,6 @@ static init::Thread thread_ {};
 static Config config_ {};   						// 主站配置：网口 enp3s0，在 thread_init 里填
 static Ecat<PdoOutputs, PdoInputs> ecat_ {};
 
-static SessionState session_ {}; 					// 跨帧会话状态
 static Subscriber<chassis::Command> command_sub_ {chassis::command_channel_}; 		// 命令订阅者（过期判定在 Channel 内）
 static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::command_channel_};   		// 云台命令订阅者
 
@@ -73,15 +72,12 @@ static bool Tx()
 
     auto& outputs = ecat_.OutputsRef();
     outputs = {};
-    outputs.Fill(chassis_command, gimbal_command, session_.host_session);
+    outputs.Fill(chassis_command, gimbal_command);
 
     DUST_LOG_DBG("ecat_tx_header",
-                 "magic=0x%08x proto=%u.%u len=%u slot=%u session=%u lease=%u flags=0x%02x compute_us=%u",
-                 static_cast<unsigned>(outputs.header.magic),
-                 static_cast<unsigned>(outputs.header.proto_major), static_cast<unsigned>(outputs.header.proto_minor),
-                 static_cast<unsigned>(outputs.header.byte_length), static_cast<unsigned>(outputs.header.slot_map_version),
-                 static_cast<unsigned>(outputs.header.host_session), static_cast<unsigned>(outputs.header.lease_us),
-                 static_cast<unsigned>(outputs.header.flags), static_cast<unsigned>(outputs.header.compute_time_us));
+                 "magic=0x%08x len=%u flags=%u compute_us=%u",
+                 static_cast<unsigned>(outputs.header.magic), static_cast<unsigned>(outputs.header.byte_length),
+                 outputs.header.flags ? 1U : 0U, static_cast<unsigned>(outputs.header.compute_time_us));
 
     DUST_LOG_DBG("ecat_tx_command",
                  "fresh=%u current=%d/%d/%d/%d",
@@ -125,45 +121,21 @@ static bool Rx()
     }
 
     const PdoInputs& inputs = ecat_.InputsRef();
-    const RxResult   result = inputs.Accept(session_);
 
-    if (!result.valid)
+    if (!inputs.Accept())
     {
         if (!feedback_invalid_)
         {
-            DUST_LOG_WRN("ecat: feedback rejected magic=0x%08x expected=0x%08x proto=%u.%u",
-                         static_cast<unsigned>(inputs.header.magic), static_cast<unsigned>(kFeedbackMagic),
-                         static_cast<unsigned>(inputs.header.proto_major), static_cast<unsigned>(inputs.header.proto_minor));
+            DUST_LOG_WRN("ecat: feedback rejected magic=0x%08x expected=0x%08x", static_cast<unsigned>(inputs.header.magic), static_cast<unsigned>(kFeedbackMagic));
         }
         feedback_invalid_ = true;
+		
         return true;  // 业务包错误只丢这一帧
     }
     if (feedback_invalid_)
     {
-        DUST_LOG_OK("ecat: feedback valid again magic=0x%08x proto=%u.%u",
-                    static_cast<unsigned>(inputs.header.magic),
-                    static_cast<unsigned>(inputs.header.proto_major), static_cast<unsigned>(inputs.header.proto_minor));
+        DUST_LOG_OK("ecat: feedback valid again magic=0x%08x", static_cast<unsigned>(inputs.header.magic));
         feedback_invalid_ = false;
-    }
-    if (result.boot_changed)
-    {
-        DUST_LOG_WRN("ecat: slave restarted boot=0x%08x", static_cast<unsigned>(session_.boot_id));
-        DUST_LOG_INF("ecat: new host session=%u command_seq=%u",
-                     static_cast<unsigned>(session_.host_session), static_cast<unsigned>(session_.command_seq));
-    }
-    if (result.accepted_changed)
-    {
-        if (result.accepted)
-        {
-            DUST_LOG_OK("ecat: session %u accepted", static_cast<unsigned>(session_.host_session));
-        }
-        else
-        {
-            DUST_LOG_WRN("ecat: session %u not accepted accepted_session=%u status_flags=0x%04x",
-                         static_cast<unsigned>(session_.host_session),
-                         static_cast<unsigned>(inputs.header.accepted_host_session),
-                         static_cast<unsigned>(inputs.header.status_flags));
-        }
     }
 
     PublishFeedback(inputs);
@@ -179,10 +151,8 @@ static bool Rx()
 	const auto& gimbal_motor = inputs.gimbal_feedback;
 
     DUST_LOG_DBG("ecat_header",
-                 "seq=%u tick_us=%u boot=0x%08x session=%u accepted=%u status=0x%04x wkc=%u/%u",
+                 "seq=%u tick_us=%u wkc=%u/%u",
                  static_cast<unsigned>(header.feedback_seq), static_cast<unsigned>(header.mcu_tick_us),
-                 static_cast<unsigned>(header.mcu_boot_id), static_cast<unsigned>(session_.host_session),
-                 static_cast<unsigned>(header.accepted_host_session), static_cast<unsigned>(header.status_flags),
                  static_cast<unsigned>(ecat_.LastWkc()), static_cast<unsigned>(ecat_.ExpectedWkc()));
 
     DUST_LOG_DBG("ecat_remote",
