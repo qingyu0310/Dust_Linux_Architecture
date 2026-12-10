@@ -1,9 +1,9 @@
 /**
  * @file trd_gimbal.hpp
  * @author qingyu
- * @brief 云台四颗达妙电机的上位机侧参数 —— 槽位、力矩上限、减速比、关节限位
- * @version 0.4
- * @date 2026-12-09
+ * @brief 云台四颗达妙电机的上位机侧参数 —— 槽位与各轴控制器参数
+ * @version 0.7
+ * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
  *
@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include "modules/gimbal/dm_motor_group.hpp"
+#include "modules/gimbal/pitch_down.hpp"
 
 namespace thread::gimbal
 {
@@ -22,6 +23,7 @@ namespace thread::gimbal
 constexpr uint8_t kMotorCount = 4;                		 	// 云台电机数
 
 constexpr float   kDegToRad   = 0.017453292519943295f;  	// 度 → 弧度
+constexpr float   kRadToDeg   = 57.29577951308232f;     	// 弧度 → 度
 constexpr float   kControlDT  = 0.001f;            			// 控制周期 s
 
 /**
@@ -35,18 +37,17 @@ enum class Slot : uint8_t
     DownPitch = 3,   		// 下 pitch
 };
 
-// 单槽参数直接用达妙电机组的配置类型
-using MotorSpec = modules::gimbal::DmMotorGroup<kMotorCount>::Config;
+// 下 pitch 目标角默认值（度），可经 shell 变量 gimbal_target_down 修改
+constexpr float kPitchDownTargetDeg = 45.0f;
 
-constexpr MotorSpec kMotorSpecs[kMotorCount] = {
-    { 4.0f, 10.0f, -3.14159265f, 	   3.14159265f       },         // 大 yaw：连续
-    { 4.0f, 10.0f, -3.14159265f, 	   3.14159265f       },         // 小 yaw：连续
-    { 7.0f,  1.0f, -20.0f * kDegToRad, 60.0f * kDegToRad },        	// 上 pitch：[-20°, 60°]
-    { 4.0f,  1.0f,   0.0f * kDegToRad, 80.0f * kDegToRad },        	// 下 pitch：[0°, 80°]
+// 下 pitch 控制器参数：增益照下位机，限位与零位照本机实测
+constexpr modules::gimbal::PitchDown::Config kPitchDownConfig = {
+     20.0f,              		// kp
+     5.0f,               		// kd
+     7.0f,                		// torque_max N·m
+     0.0f    * kDegToRad,    	// position_min：0°（零位系）
+     80.0f   * kDegToRad,   	// position_max：80°（零位系）
+    -65.40f  * kDegToRad, 		// zero_offset：基准姿态下量测角为 -65.40°，该姿态即 0°
 };
-
-// 各槽位置环增益（ki 均为 0）
-constexpr float kPidKp[kMotorCount] = {1.2f,  0.8f, 1.2f,   100.0f};   // 大 yaw / 小 yaw / 上 pitch / 下 pitch
-constexpr float kPidKd[kMotorCount] = {0.45f, 0.2f, 0.075f, 10.0f};
 
 } // namespace thread::gimbal

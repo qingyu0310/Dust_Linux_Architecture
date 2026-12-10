@@ -2,18 +2,17 @@
  * @file dm_motor_group.hpp
  * @author qingyu
  * @brief 达妙电机组：N 个槽的状态检查、两阶段使能与命令下发
- * @version 0.2
+ * @version 0.3
  * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
  *
- * 组内只负责电机能力：状态判定、使能序列、力矩限幅与错误锁存；
- * 调度（任务周期、重试钩子、SA 门禁）留在使用方线程。
+ * 组内只负责电机能力：状态判定、使能序列与错误锁存；力矩上限与关节限位
+ * 归各轴自己的控制器，调度（任务周期、重试钩子、SA 门禁）留在使用方线程。
  */
 
 #pragma once
 
-#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <thread>
@@ -36,17 +35,6 @@ public:
     static_assert(N == topic::gimbal::kMotorSlots, "DmMotorGroup size must match gimbal topic");
 
     /**
-     * @brief 单槽配置
-     */
-    struct Config
-    {
-        float torque_max;    				// 本地力矩上限 N·m（主站不能超过）
-        float gear_ratio;    				// 减速比
-        float position_min;  				// 关节角下限 rad
-        float position_max;  				// 关节角上限 rad
-    };
-
-    /**
      * @brief 单拍检查结果
      */
     struct Status
@@ -59,15 +47,8 @@ public:
      * @brief 构造电机组
      * @param command  命令通道
      * @param feedback 反馈订阅者（线程独占，由使用方构造）
-     * @param configs  每槽配置
      */
-    DmMotorGroup(topic::Channel<topic::gimbal::Command>& command, topic::Subscriber<topic::gimbal::Feedback>& feedback, const Config (&configs)[N]) : command_(command) , feedback_(feedback)
-    {
-        for (uint8_t i = 0; i < N; ++i)
-        {
-            configs_[i] = configs[i];
-        }
-    }
+    DmMotorGroup(topic::Channel<topic::gimbal::Command>& command, topic::Subscriber<topic::gimbal::Feedback>& feedback) : command_(command) , feedback_(feedback) {}
 
     /**
      * @brief 每拍检查状态：去抖后判定是否需要使能，并维护错误锁存
@@ -170,7 +151,7 @@ public:
     }
 
     /**
-     * @brief 发布一帧命令：力矩按本地上限夹紧，错误锁存的槽强制 0
+     * @brief 发布一帧命令：错误锁存的槽力矩强制 0
      * @param torque 各槽目标力矩 N·m
      * @param cmd    各槽命令状态
      */
@@ -180,10 +161,8 @@ public:
 
         for (uint8_t i = 0; i < N; ++i)
         {
-            const float limited = std::clamp(torque[i], -configs_[i].torque_max, configs_[i].torque_max);
-
             command.cmd[i]    = cmd[i];
-            command.torque[i] = error_latched_[i] ? 0.0f : limited;
+            command.torque[i] = error_latched_[i] ? 0.0f : torque[i];
         }
 
         command_.Publish(command);
@@ -232,7 +211,6 @@ private:
 
     topic::Channel<topic::gimbal::Command>&    command_;    	// 命令通道
     topic::Subscriber<topic::gimbal::Feedback>& feedback_;  	// 反馈订阅者
-    Config  configs_[N] {};                                  	// 每槽配置
     bool    error_latched_[N] {};                            	// 错误锁存：力矩恒 0
     uint8_t bad_frames_[N] {};                               	// 各槽连续异常拍数
 };

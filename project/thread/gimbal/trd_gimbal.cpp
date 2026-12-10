@@ -2,12 +2,13 @@
  * @file trd_gimbal.cpp
  * @author qingyu
  * @brief 云台线程 —— 达妙电机组调度（状态检查、重试使能、命令下发）
- * @version 0.16
+ * @version 0.21
  * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
  *
- * 电机组能力在 modules::gimbal::DmMotorGroup；本线程只管调度：
+ * 电机组能力在 modules::gimbal::DmMotorGroup，控制律在各轴各自的控制器
+ * （已落地下 pitch：modules::gimbal::PitchDown）；本线程只管调度：
  * 调试失能、SA 门禁、周期任务与重试钩子。
  */
 
@@ -15,9 +16,10 @@
 #include "log.hpp"
 #include "thread.hpp"
 #include "trd_gimbal.hpp"
-#include "algorithm/controller/pid/pid.hpp"
+#include "modules/gimbal/pitch_down.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include "var.hpp"
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -25,26 +27,31 @@
 namespace thread::gimbal
 {
 
-using namespace alg::pid;
 using namespace topic;
 using namespace topic::gimbal;
 using namespace topic::ecat_rx_pdo;
 
 static init::Thread thread_ {};
-static Pid pid_[kMotorCount] {};   									 // 各槽位置环
+
+static modules::gimbal::PitchDown pitch_down_ {};      // 下 pitch 控制器
 
 static Subscriber<Feedback> sub_ {feedback_channel_};  		// 反馈订阅者
 
-static modules::gimbal::DmMotorGroup<kMotorCount> motors_ {command_channel_, sub_, kMotorSpecs};  	// 达妙电机组
+static modules::gimbal::DmMotorGroup<kMotorCount> motors_ {command_channel_, sub_};  	// 达妙电机组
 
-static std::mutex var_mutex_;       								// shell_cmd_ 的 shell 访问锁
+static std::chrono::steady_clock::time_point last_tick_ {};  		// 上一拍时刻
+static bool have_last_tick_ = false;              				 	// 是否已有上一拍时刻
+
+static std::mutex var_mutex_;       								// shell 变量的访问锁
 static uint8_t    shell_cmd_  = 0;  								// 1 = 持续给四颗电机发失能命令
+static float      target_down_deg_ = kPitchDownTargetDeg;  			// 下 pitch 目标角（度）
 static uint8_t    retry_slot_ = 0;  								// 触发 Retry 的槽，OnRetry 只处理它
 
 /**
  * @brief 任务单拍：调度电机组的状态检查与命令下发
  *
  * 调试失能 / SA 门禁在线程处理；失能或掉电由 Check() 判定，返回 Retry 交给 OnRetry。
+ * 下 pitch 力矩由 PitchDown 算出，其余三槽的控制器尚未落地，本拍保持零力矩。
  *
  * @param context 未使用
  * @return Continue=正常；Retry=交给 OnRetry 处置
@@ -53,11 +60,25 @@ static init::Thread::TaskResult Task(void* context)
 {
     (void)context;
 
-    uint8_t disable = 0;
+    const auto now = std::chrono::steady_clock::now();
+    float dt = kControlDT;
+
+    if (have_last_tick_)
+    {
+        dt = std::chrono::duration<float>(now - last_tick_).count();
+        dt = std::clamp(dt, 0.0001f, 0.05f);
+    }
+
+    last_tick_      = now;
+    have_last_tick_ = true;
+
+    uint8_t disable         = 0;
+    float   target_down_deg = 0.0f;
 
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
-        disable = shell_cmd_;
+        disable         = shell_cmd_;
+        target_down_deg = target_down_deg_;
     }
 
     float torque[kMotorCount] {};
@@ -70,6 +91,8 @@ static init::Thread::TaskResult Task(void* context)
         {
             cmd[i] = Cmd::Disable;
         }
+
+        pitch_down_.Reset();
 
         motors_.Publish(torque, cmd);
 
@@ -87,6 +110,8 @@ static init::Thread::TaskResult Task(void* context)
             cmd[i] = Cmd::Normal;
         }
 
+        pitch_down_.Reset();
+
         motors_.Publish(torque, cmd);
 
         return init::Thread::TaskResult::Continue;
@@ -98,6 +123,8 @@ static init::Thread::TaskResult Task(void* context)
     {
         retry_slot_ = status.slot;
 
+        pitch_down_.Reset();
+
         DUST_LOG_WRN("gimbal retry: st=%u/%u/%u/%u (0=未上电 1=失能 2=使能 3=错误)",
                      static_cast<unsigned>(feedback.motor[0].status), static_cast<unsigned>(feedback.motor[1].status),
                      static_cast<unsigned>(feedback.motor[2].status), static_cast<unsigned>(feedback.motor[3].status));
@@ -107,10 +134,22 @@ static init::Thread::TaskResult Task(void* context)
 
     for (uint8_t i = 0; i < kMotorCount; ++i)
     {
-        cmd[i] = Cmd::Normal;   // torque 留零，控制律接入后替换
+        cmd[i] = Cmd::Normal;
     }
 
+    // 只接槽 3：其余三槽的控制器各自落定时再填，本拍仍是零力矩
+    const uint8_t down_slot = static_cast<uint8_t>(Slot::DownPitch);
+
+    torque[down_slot] = pitch_down_.Compute(feedback.motor[down_slot], target_down_deg * kDegToRad, dt);
+
     motors_.Publish(torque, cmd);
+
+    DUST_LOG_DBG("gimbal_pitch_down",
+                 "target=%.2f now=%.2f omega=%.3f torque=%.2f dt=%.3f",
+                 static_cast<double>(target_down_deg),
+                 static_cast<double>((-feedback.motor[down_slot].position - kPitchDownConfig.zero_offset) * kRadToDeg),
+                 static_cast<double>(feedback.motor[down_slot].omega),
+                 static_cast<double>(torque[down_slot]), static_cast<double>(dt));
 
     return init::Thread::TaskResult::Continue;
 }
@@ -148,20 +187,14 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
  */
 bool thread_init()
 {
-    Pid::Config cfg {};
+    pitch_down_.Init(kPitchDownConfig);
 
-    cfg.dt = kControlDT;
-
-    for (uint8_t i = 0; i < kMotorCount; ++i)
-    {
-        cfg.kp     = kPidKp[i];
-        cfg.kd     = kPidKd[i];
-        cfg.outMax = kMotorSpecs[i].torque_max;
-
-        pid_[i].Init(cfg);
-
-        DUST_LOG_INF("gimbal slot%u: kp=%.3f kd=%.3f tmax=%.1f", static_cast<unsigned>(i), static_cast<double>(kPidKp[i]), static_cast<double>(kPidKd[i]), static_cast<double>(kMotorSpecs[i].torque_max));
-    }
+    DUST_LOG_INF("gimbal pitch_down: kp=%.1f kd=%.1f tmax=%.1f range=%.1f/%.1f deg zero=%.2f deg",
+                 static_cast<double>(kPitchDownConfig.kp), static_cast<double>(kPitchDownConfig.kd),
+                 static_cast<double>(kPitchDownConfig.torque_max),
+                 static_cast<double>(kPitchDownConfig.position_min * kRadToDeg),
+                 static_cast<double>(kPitchDownConfig.position_max * kRadToDeg),
+                 static_cast<double>(kPitchDownConfig.zero_offset * kRadToDeg));
 
     // SA 未开：不做使能，直接进入 ready
     Feedback remote_feedback {};
@@ -214,5 +247,6 @@ REGISTER_INIT(thread_init, LateInit, Mid, ContinueOnFail, nullptr, "gimbal_init"
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_start");
 
 REGISTER_SHELL_VAR("gimbal_cmd_", shell_cmd_, var_mutex_);
+REGISTER_SHELL_VAR("gimbal_target_down", target_down_deg_, var_mutex_);
 
 } // namespace thread::gimbal

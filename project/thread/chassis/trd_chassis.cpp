@@ -2,8 +2,8 @@
  * @file trd_chassis.cpp
  * @author qingyu
  * @brief 全向轮底盘线程 —— 遥控速度 → 逆运动学 → 四轮角速度环 → 电机命令话题
- * @version 0.5
- * @date 2026-12-09
+ * @version 0.6
+ * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
  *
@@ -105,7 +105,7 @@ static float SpeedCurrent(uint8_t wheel, float target, float omega, float dt)
     const float feedforward     = FrictionFeedforward(wheel, target, omega) + InertiaFeedforward(wheel, target, dt);
     const float integral_before = ctrl.GetIntegralError();
 
-    float feedback = ctrl.Calc(target, omega);
+    float feedback = ctrl.Calc(target, omega, dt);
 
     const float integral_delta = ctrl.GetKi() * (ctrl.GetIntegralError() - integral_before);
     const float requested      = feedback + feedforward;
@@ -125,7 +125,7 @@ static float SpeedCurrent(uint8_t wheel, float target, float omega, float dt)
  */
 static void ResetSpeedControl(uint8_t wheel)
 {
-    pid_[wheel].SetIntegralError(0.0f);
+    pid_[wheel].Reset();
     target_valid_[wheel] = false;
 }
 
