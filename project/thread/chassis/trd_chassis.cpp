@@ -8,7 +8,7 @@
  * @copyright Copyright (c) 2026
  *
  * 控制闭环全部在上位机：遥控与电机反馈来自 EtherCAT 线程发布的 topic，
- * 算出的四轮电流经 topic::chassis::command_channel_ 交给 EtherCAT 线程
+ * 算出的四轮电流经 topic::chassis::sub_ 交给 EtherCAT 线程
  * 写进 RxPDO 电机命令区，再由主站周期下发到从站。
  */
 
@@ -40,7 +40,7 @@ static Pid   pid_[kMotorCount] {};        			// 四轮速度环
 static float last_target_[kMotorCount] {};        	// 惯性前馈上一拍目标
 static bool  target_valid_[kMotorCount] {};       	// 闭环切入首拍不做目标差分
 
-static Subscriber<Feedback> feedback_sub_ {feedback_channel_};   // 反馈订阅者（遥控 + 电机）
+static Subscriber<Feedback> feedback_sub_ {pub_};   // 反馈订阅者（遥控 + 电机）
 
 static std::chrono::steady_clock::time_point last_tick_ {};  	 // 上一拍时刻
 static bool have_last_tick_ = false;              				 // 是否已有上一拍时刻
@@ -215,7 +215,7 @@ static init::Thread::TaskResult Task(void* context)
 
     Command command {};
     command.Fill(current);
-    command_channel_.Publish(command);
+    sub_.Publish(command);
 
     DUST_LOG_DBG("chassis",
                  "enabled=%u spin=%u rx=%.3f ry=%.3f vx=%.3f vy=%.3f w=%.1f current=%.2f/%.2f/%.2f/%.2f "

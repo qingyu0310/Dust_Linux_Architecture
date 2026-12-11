@@ -2,8 +2,8 @@
  * @file trd_gimbal.cpp
  * @author qingyu
  * @brief 云台线程 —— 达妙电机组调度（状态检查、重试使能、命令下发）
- * @version 0.34
- * @date 2026-12-10
+ * @version 0.35
+ * @date 2026-12-11
  *
  * @copyright Copyright (c) 2026
  *
@@ -18,6 +18,7 @@
 #include "trd_gimbal.hpp"
 #include "modules/gimbal/pitch_down.hpp"
 #include "topic/gimbal/gimbal.hpp"
+#include "topic/imu/imu.hpp"
 #include "var.hpp"
 #include <algorithm>
 #include <chrono>
@@ -29,17 +30,19 @@ namespace thread::gimbal
 {
 
 using namespace topic;
+using namespace topic::imu;
 using namespace topic::gimbal;
 using namespace topic::ecat_rx_pdo;
 
 static init::Thread thread_ {};
 
-static modules::gimbal::PitchDown pitch_down_ {};      // 下 pitch 控制器
-static modules::gimbal::PitchUp   pitch_up_ {};        // 上 pitch 控制器
+static modules::gimbal::PitchDown   pitch_down_ {};      	// 下 pitch 控制器
+static modules::gimbal::PitchUp     pitch_up_   {};        	// 上 pitch 控制器
 
-static Subscriber<Feedback> sub_ { feedback_channel_};  	// 反馈订阅者
+static Subscriber<topic::gimbal::Feedback> gimbal_sub_    { topic::gimbal::pub_ };  		// 反馈订阅者
+static Subscriber<topic::imu::Attitude>    attitude_sub_  { topic::imu::sub_    };  		// 姿态解算结果订阅者
 
-static modules::gimbal::DmMotorGroup<kMotorCount> motors_ { command_channel_, sub_ };  	// 达妙电机组
+static modules::gimbal::DmMotorGroup<kMotorCount> motors_ { topic::gimbal::sub_, gimbal_sub_ };  	// 达妙电机组
 
 static std::chrono::steady_clock::time_point last_tick_ {};  		// 上一拍时刻
 static bool have_last_tick_ = false;              				 	// 是否已有上一拍时刻
@@ -48,7 +51,6 @@ static std::mutex var_mutex_;       								// shell 变量的访问锁
 static uint8_t    shell_cmd_  = 0;  								// 1 = 持续给四颗电机发失能命令
 static float      target_down_deg_ = kPitchDownTargetDeg;  			// 下 pitch 目标角（度）
 static float      target_up_deg_   = kPitchUpTargetDeg;    			// 上 pitch 目标角（度）
-static bool       up_takeover_ = false;                            	// 上 pitch 本拍是否接管（用于状态跳变日志）
 static uint8_t    retry_slot_ = 0;  								// 触发 Retry 的槽，OnRetry 只处理它
 
 /**
@@ -65,48 +67,52 @@ static init::Thread::TaskResult Task(void* context)
     (void)context;
 
     const auto now = std::chrono::steady_clock::now();
-    float dt = kControlDT;
 
-    if (have_last_tick_)
-    {
-        dt = std::chrono::duration<float>(now - last_tick_).count();
-        dt = std::clamp(dt, 0.0001f, 0.05f);
-    }
+	float dt = kControlDT;
 
-    last_tick_      = now;
-    have_last_tick_ = true;
+	if (have_last_tick_)
+	{
+		dt = std::chrono::duration<float>(now - last_tick_).count();
+		dt = std::clamp(dt, 0.0001f, 0.05f);
+	}
 
-    uint8_t disable         = 0;
-    float   target_down_deg = 0.0f;
-    float   target_up_deg   = 0.0f;
-    {
-        std::lock_guard<std::mutex> lock(var_mutex_);
-        disable         = shell_cmd_;
-        target_down_deg = target_down_deg_;
-        target_up_deg   = target_up_deg_;
-    }
+	last_tick_      = now;
+	have_last_tick_ = true;
 
-    float torque[kMotorCount] {};
-    Cmd   cmd[kMotorCount] {};
+	uint8_t disable         = 0;
+	float   target_down_deg = 0.0f;
+	float   target_up_deg   = 0.0f;
+	{
+		std::lock_guard<std::mutex> lock(var_mutex_);
+		disable         = shell_cmd_;
+		target_down_deg = target_down_deg_;
+		target_up_deg   = target_up_deg_;
+	}
 
-    // 调试变量置 1：持续下发失能命令
-    if (disable != 0)
-    {
-        for (uint8_t i = 0; i < kMotorCount; ++i)
-        {
-            cmd[i] = Cmd::Disable;
-        }
+	float torque[kMotorCount] {};
+	Cmd   cmd[kMotorCount]    {};
 
-        pitch_down_.Reset();
-        pitch_up_.Reset();
+	// 调试变量置 1：持续下发失能命令
+	if (disable != 0)
+	{
+		for (uint8_t i = 0; i < kMotorCount; ++i)
+		{
+			cmd[i] = Cmd::Disable;
+		}
 
-        motors_.Publish(torque, cmd);
+		pitch_down_.Reset();
+		pitch_up_.Reset();
 
-        return init::Thread::TaskResult::Continue;
-    }
+		motors_.Publish(torque, cmd);
 
-    Feedback feedback {};
-    sub_.TakeLatest(feedback);
+		return init::Thread::TaskResult::Continue;
+	}
+    
+    gimbal::Feedback feedback {};
+    gimbal_sub_.TakeLatest(feedback);
+
+    imu::Attitude attitude {};
+    const bool attitude_fresh = attitude_sub_.TakeLatest(attitude) == Take::Ok;
 
     // SA 未开：不检查状态、不重试，只发空包
     if (!feedback.remote.IsOn(Control::Robot))
@@ -149,34 +155,18 @@ static init::Thread::TaskResult Task(void* context)
     const uint8_t down_slot = static_cast<uint8_t>(Slot::DownPitch);
     const uint8_t up_slot   = static_cast<uint8_t>(Slot::UpPitch);
 
-    torque[down_slot] = pitch_down_.Compute(feedback.motor[down_slot], target_down_deg * kDegToRad, dt);
+    torque[down_slot]     = pitch_down_.Compute(feedback.motor[down_slot], target_down_deg * kDegToRad, dt);
 
     // 上 pitch 接管门禁：由下 pitch 自己判断是否已到达工作点（±5°，PitchDown::kReachBand），到位才允许出力
     const bool up_allowed = pitch_down_.Reached(feedback.motor[down_slot], target_down_deg * kDegToRad);
 
-    const float down_now_deg = (-feedback.motor[down_slot].position - kPitchDownConfig.zero_offset) * kRadToDeg;   // 仅用于跳变日志
-
-    if (up_allowed != up_takeover_)
+    if (up_allowed && attitude_fresh)
     {
-        up_takeover_ = up_allowed;
-
-        if (up_allowed)
-        {
-            DUST_LOG_OK("gimbal up pitch takeover: down=%.2f deg target=%.2f deg", static_cast<double>(down_now_deg), static_cast<double>(target_down_deg));
-        }
-        else
-        {
-            DUST_LOG_WRN("gimbal up pitch released: down=%.2f deg target=%.2f deg", static_cast<double>(down_now_deg), static_cast<double>(target_down_deg));
-        }
-    }
-
-    if (up_allowed)
-    {
-        torque[up_slot] = pitch_up_.Compute(feedback.imu, feedback.motor[up_slot], target_up_deg * kDegToRad, dt);
+        torque[up_slot] = pitch_up_.Compute(attitude, feedback.motor[up_slot], target_up_deg * kDegToRad, dt);
     }
     else
     {
-        pitch_up_.Reset();   // 不接管时清控制器状态，接管瞬间从零开始
+        pitch_up_.Reset();   // 不接管或姿态不可用时清控制器状态，接管瞬间从零开始
     }
 
     motors_.Publish(torque, cmd);
@@ -189,19 +179,20 @@ static init::Thread::TaskResult Task(void* context)
                  static_cast<double>(torque[down_slot]), static_cast<double>(dt));
 
     DUST_LOG_DBG("gimbal_pitch_up",
-                 "target=%.2f now=%.2f mpos=%.2f e_deg=%.2f omega=%.3f gyro=%.3f/%.3f/%.3f z3=%.1f torque=%.2f tau_out=%.2f st=%u dt=%.3f",
+                 "target=%.2f now=%.2f mpos=%.2f e_deg=%.2f omega=%.3f gyro=%.3f/%.3f/%.3f z3=%.1f torque=%.2f tau_out=%.2f st=%u imu_fresh=%u dt=%.3f",
                  static_cast<double>(target_up_deg),
-                 static_cast<double>(feedback.imu.pitch),
+                 static_cast<double>(attitude.pitch),
                  static_cast<double>(feedback.motor[up_slot].position * kRadToDeg),
                  static_cast<double>(pitch_up_.LastError() * kRadToDeg),
                  static_cast<double>(feedback.motor[up_slot].omega),
-                 static_cast<double>(feedback.imu.gyro[0]),
-                 static_cast<double>(feedback.imu.gyro[1]),
-                 static_cast<double>(feedback.imu.gyro[2]),
+                 static_cast<double>(attitude.gyro[0]),
+                 static_cast<double>(attitude.gyro[1]),
+                 static_cast<double>(attitude.gyro[2]),
                  static_cast<double>(pitch_up_.LastDisturbance()),
                  static_cast<double>(torque[up_slot]),
                  static_cast<double>(feedback.motor[up_slot].torque),
                  static_cast<unsigned>(feedback.motor[up_slot].status),
+                 attitude_fresh ? 1U : 0U,
                  static_cast<double>(dt));
 
     return init::Thread::TaskResult::Continue;
@@ -258,8 +249,8 @@ bool thread_init()
                  static_cast<double>(kPitchDownConfig.zero_offset * kRadToDeg));
 
     // SA 未开：不做使能，直接进入 ready
-    Feedback remote_feedback {};
-    sub_.TakeLatest(remote_feedback);
+    gimbal::Feedback remote_feedback {};
+    gimbal_sub_.TakeLatest(remote_feedback);
 
     if (!remote_feedback.remote.IsOn(Control::Robot)) {
         DUST_LOG_WRN("gimbal enable skipped: SA not on");

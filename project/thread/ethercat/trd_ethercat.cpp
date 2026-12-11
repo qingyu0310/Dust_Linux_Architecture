@@ -2,8 +2,8 @@
  * @file trd_ethercat.cpp
  * @author qingyu
  * @brief EtherCAT 周期线程 —— 建链、上位机 PDO 协议 v1 双向收发与电机命令下发
- * @version 4.20
- * @date 2026-12-09
+ * @version 4.21
+ * @date 2026-12-11
  *
  * @copyright Copyright (c) 2026
  *
@@ -18,6 +18,7 @@
 #include <cstring>
 #include "topic/chassis/chassis.hpp"
 #include "topic/gimbal/gimbal.hpp"
+#include "topic/imu/imu.hpp"
 #include "drivers/communication/ethercat/ecat.hpp"
 
 namespace thread::ethercat
@@ -31,8 +32,8 @@ static init::Thread thread_ {};
 static Config config_ {};   						// 主站配置：网口 enp3s0，在 thread_init 里填
 static Ecat<PdoOutputs, PdoInputs> ecat_ {};
 
-static Subscriber<chassis::Command> command_sub_ {chassis::command_channel_}; 		// 命令订阅者（过期判定在 Channel 内）
-static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::command_channel_};   		// 云台命令订阅者
+static Subscriber<chassis::Command> chassis_sub_ {chassis::sub_}; 		// 命令订阅者（过期判定在 Channel 内）
+static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::sub_};   		// 云台命令订阅者
 
 static bool feedback_invalid_ = false;  			// 上一帧反馈是否校验失败（只用于跳变日志）
 
@@ -45,34 +46,38 @@ static bool feedback_invalid_ = false;  			// 上一帧反馈是否校验失败�
  */
 static bool Tx()
 {
-    chassis::Command chassis_command {};
-    gimbal::Command  gimbal_command  {};
+    chassis::Command chassis_pub {};
+    gimbal::Command  gimbal_pub  {};
 
-    bool chassis_fresh = false;
-    bool gimbal_fresh  = false;
+	bool chassis_fresh;
+	bool gimbal_fresh;
 
-    chassis_fresh = command_sub_.TakeLatest(chassis_command) == Take::Ok;
-    if (!chassis_fresh)
-    {
-        chassis_command = {};  // 从未收到或已过期：四路归零
-        DUST_LOG_DBG("ecat_tx_chassis", "no fresh chassis command, current zeroed");
-    }
+	{
+		chassis_fresh = chassis_sub_.TakeLatest(chassis_pub) == Take::Ok;
+		if (!chassis_fresh)
+		{
+			chassis_pub = {};  // 从未收到或已过期：四路归零
+			DUST_LOG_DBG("ecat_tx_chassis", "no fresh chassis command, current zeroed");
+		}
+	}
 
-    gimbal_fresh = gimbal_sub_.TakeLatest(gimbal_command) == Take::Ok;
-    if (!gimbal_fresh)
-    {
-        // 力矩按通道时效归零；命令状态不随超时清零，保持到下一次下达
-        for (uint8_t i = 0; i < kGimbalCount; ++i)
-        {
-            gimbal_command.torque[i] = 0.0f;
-        }
+	{
+		gimbal_fresh = gimbal_sub_.TakeLatest(gimbal_pub) == Take::Ok;
+		if (!gimbal_fresh)
+		{
+			// 力矩按通道时效归零；命令状态不随超时清零，保持到下一次下达
+			for (uint8_t i = 0; i < kGimbalCount; ++i)
+			{
+				gimbal_pub.torque[i] = 0.0f;
+			}
 
-        DUST_LOG_DBG("ecat_tx_gimbal", "no fresh gimbal command, torque zeroed");
-    }
+			DUST_LOG_DBG("ecat_tx_gimbal", "no fresh gimbal command, torque zeroed");
+		}
+	}
 
     auto& outputs = ecat_.OutputsRef();
     outputs = {};
-    outputs.Fill(chassis_command, gimbal_command);
+    outputs.Fill(chassis_pub, gimbal_pub);
 
     DUST_LOG_DBG("ecat_tx_header",
                  "magic=0x%08x len=%u flags=%u compute_us=%u",
@@ -94,18 +99,6 @@ static bool Tx()
                  static_cast<unsigned>(outputs.gimbal_command.cmd[2]), static_cast<unsigned>(outputs.gimbal_command.cmd[3]));
 
     return ecat_.Send();
-}
-
-/**
- * @brief 把本拍电机反馈与遥控状态发布给底盘控制线程
- *
- * @param inputs 从站反馈镜像
- */
-static void PublishFeedback(const PdoInputs& inputs)
-{
-    chassis::Feedback feedback {};
-    feedback.Fill(inputs.remote, inputs.motor_feedback);
-    chassis::feedback_channel_.Publish(feedback);
 }
 
 /**
@@ -138,12 +131,32 @@ static bool Rx()
         feedback_invalid_ = false;
     }
 
-    PublishFeedback(inputs);
+	{
+		chassis::Feedback feedback {};
+		feedback.Fill(inputs.remote, inputs.motor_feedback);
+		chassis::pub_.Publish(feedback);
+	}
 
-    gimbal::Feedback gimbal_feedback {};
-    gimbal_feedback.Fill(inputs.remote, inputs.imu, inputs.gimbal_feedback);
-    gimbal::feedback_channel_.Publish(gimbal_feedback);
+	{
+		gimbal::Feedback gimbal_feedback {};
+    	gimbal_feedback.Fill(inputs.remote, inputs.imu, inputs.gimbal_feedback);
+   		gimbal::pub_.Publish(gimbal_feedback);
+	}
+    
+	{
+		topic::imu::Raw raw {};
+		raw.source_seq     = inputs.imu.source_seq;
+		raw.sample_tick_us = inputs.imu.sample_tick_us;
 
+		for (uint8_t i = 0; i < 3; ++i)
+		{
+			raw.gyro[i]  = inputs.imu.gyro[i];
+			raw.accel[i] = inputs.imu.accel[i];
+		}
+
+		topic::imu::pub_.Publish(raw);   // 原始量交给 IMU 线程，ecat 不做解算
+	}
+    
     const auto& header 			= inputs.header;
     const auto& remote 			= inputs.remote;
     const auto& imu       			= inputs.imu;
@@ -164,13 +177,10 @@ static bool Rx()
                  static_cast<unsigned>(remote.status));
 
     DUST_LOG_DBG("ecat_imu",
-                 "seq=%u tick_us=%u quat=%.3f/%.3f/%.3f/%.3f gyro=%.2f/%.2f/%.2f accel=%.2f/%.2f/%.2f flags=0x%02x",
+                 "seq=%u tick_us=%u gyro=%.2f/%.2f/%.2f accel=%.2f/%.2f/%.2f",
                  static_cast<unsigned>(imu.source_seq), static_cast<unsigned>(imu.sample_tick_us),
-                 static_cast<double>(imu.quaternion[0]), static_cast<double>(imu.quaternion[1]),
-                 static_cast<double>(imu.quaternion[2]), static_cast<double>(imu.quaternion[3]),
                  static_cast<double>(imu.gyro[0]), static_cast<double>(imu.gyro[1]), static_cast<double>(imu.gyro[2]),
-                 static_cast<double>(imu.accel[0]), static_cast<double>(imu.accel[1]), static_cast<double>(imu.accel[2]),
-                 static_cast<unsigned>(imu.flags));
+                 static_cast<double>(imu.accel[0]), static_cast<double>(imu.accel[1]), static_cast<double>(imu.accel[2]));
 
     DUST_LOG_DBG("ecat_chassis",
                  "omega=%.2f/%.2f/%.2f/%.2f current=%.2f/%.2f/%.2f/%.2f status=0x%04x/0x%04x/0x%04x/0x%04x",

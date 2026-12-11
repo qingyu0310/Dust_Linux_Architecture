@@ -2,14 +2,14 @@
  * @file pitch_up.hpp
  * @author qingyu
  * @brief 上 pitch 力矩律：俯仰角误差 → LQR + 三阶 LESO + 限位单向
- * @version 1.0
+ * @version 1.1
  * @date 2026-12-11
  *
  * @copyright Copyright (c) 2026
  *
  * 结构（见 doc/pitch_up改LQR_ESO实现规划.md）：
  *
- *   本轴只做单轴运动，量测直接取 PDO 里的 imu.pitch（度→rad），不解四元数
+ *   本轴只做单轴运动，量测直接取上位机解算出的 attitude.pitch（度→rad），不解四元数
  *   （四元数误差的价值在多轴：无奇异、跨 ±180° 连续；单轴下 q→pitch 与用 pitch 等价）
  *   误差 e = wrap(θ − target)
  *   ESO（alg::observer::Eso<3>）用上一拍**实际发出**的力矩估计总扰动（重力/摩擦/偏置）
@@ -33,6 +33,7 @@
 #include "algorithm/math/angle.hpp"
 #include "algorithm/observer/eso/eso.hpp"
 #include "topic/ecat_rx_pdo/ecat_rx_pdo.hpp"
+#include "topic/imu/imu.hpp"
 
 namespace modules::gimbal
 {
@@ -40,7 +41,7 @@ namespace modules::gimbal
 constexpr float kDegToRad = 0.017453292519943295f;   // 度 → 弧度（PDO 的 IMU 角度字段单位为度）
 
 /**
- * @brief 上 pitch 控制器：四元数姿态误差 + LQR + LESO + 限位单向出力
+ * @brief 上 pitch 控制器：姿态角误差 + LQR + LESO + 限位单向出力
  */
 class PitchUp
 {
@@ -79,15 +80,15 @@ public:
      * 姿态由四元数解算，LQR 出力后减去 ESO 估计的扰动；
      * 任一输入非有限值时清环，压在限位上还往外推时本拍不出力。
      *
-     * @param imu    本帧 IMU 反馈（PDO 原始值；只读 pitch，单位为度）
-     * @param motor  本槽电机反馈（PDO 原始值；只读 omega）
-     * @param target 目标俯仰角 rad
-     * @param dt     本拍时间 s（仅用于 ESO 初始化）
+     * @param attitude 本帧姿态解算结果（只读 pitch，单位为度）
+     * @param motor    本槽电机反馈（PDO 原始值；只读 omega）
+     * @param target   目标俯仰角 rad
+     * @param dt       本拍时间 s（仅用于 ESO 初始化）
      * @return 本槽目标力矩 N·m（PDO 原始方向）；不可用时为 0
      */
-    float Compute(const topic::ecat_rx_pdo::ImuFeedback& imu, const topic::ecat_rx_pdo::GimbalFeedback& motor, float target, float dt)
+    float Compute(const topic::imu::Attitude& attitude, const topic::ecat_rx_pdo::GimbalFeedback& motor, float target, float dt)
     {
-        const float now = imu.pitch * kDegToRad;   // 本轴只做单轴运动，直接用下位机解好的俯仰角（度→rad）
+        const float now = attitude.pitch * kDegToRad;   // 本轴只做单轴运动，直接用上位机解算出的俯仰角（度→rad）
 
         if (!std::isfinite(now) || !std::isfinite(motor.omega) || !std::isfinite(target))
         {

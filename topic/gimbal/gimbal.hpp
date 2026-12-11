@@ -11,10 +11,10 @@
  *
  * ```text
  * 遥控 / IMU / 云台反馈（从站 TxPDO 载荷）
- *        │  EtherCAT 线程发布 feedback_channel_
+ *        │  EtherCAT 线程发布 pub_
  *        ▼
  * 云台线程：yaw 协同 + pitch 平滑/重力补偿
- *        │  发布 command_channel_
+ *        │  发布 sub_
  *        ▼
  * EtherCAT 线程：写 RxPDO 云台命令区
  * ```
@@ -96,7 +96,7 @@ struct Feedback
 
 #pragma pack(pop)
 
-inline Channel<Command>  command_channel_ {std::chrono::milliseconds(100)};  	// 命令：停更 100 ms 过期
-inline Channel<Feedback> feedback_channel_;                                   			 // 反馈：不过期
+inline Channel<Command>  sub_ {std::chrono::milliseconds(100)};  	// 命令：停更 100 ms 过期；发布者：云台线程
+inline Channel<Feedback> pub_;                                   			 // 反馈：不过期；发布者：EtherCAT 线程
 
 } // namespace topic::gimbal

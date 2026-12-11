@@ -89,6 +89,6 @@ static_assert(std::is_trivially_copyable_v<CommandHeader>);
 static_assert(std::is_trivially_copyable_v<ChassisCommand>);
 static_assert(std::is_trivially_copyable_v<GimbalCommand>);
 
-inline Channel<Message> channel_;   // 发布者：ROS 2 线程；订阅者：底盘线程
+inline Channel<Message> sub_;   // 发布者：ROS 2 线程；订阅者：底盘线程
 
 } // namespace topic::ecat_tx_pdo

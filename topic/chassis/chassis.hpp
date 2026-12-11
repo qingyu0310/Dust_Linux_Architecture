@@ -11,10 +11,10 @@
  *
  * ```text
  * 遥控 / IMU / 电机反馈（从站 TxPDO 载荷结构）
- *        │  EtherCAT 线程发布 feedback_channel_
+ *        │  EtherCAT 线程发布 pub_
  *        ▼
  * 底盘控制线程：逆运动学 + 四轮速度环
- *        │  发布 command_channel_
+ *        │  发布 sub_
  *        ▼
  * EtherCAT 线程：写 RxPDO 电机命令区
  * ```
@@ -97,7 +97,7 @@ struct Feedback
 
 #pragma pack(pop)
 
-inline Channel<Command>  command_channel_ {kCommandTimeout};  	// 命令：停更 100 ms 过期；发布者：底盘控制线程
-inline Channel<Feedback> feedback_channel_;                   	 	// 反馈：不过期；发布者：EtherCAT 线程
+inline Channel<Command>  sub_ {kCommandTimeout};  	// 命令：停更 100 ms 过期；发布者：底盘控制线程
+inline Channel<Feedback> pub_;                   	 	 // 反馈：不过期；发布者：EtherCAT 线程
 
 } // namespace topic::chassis

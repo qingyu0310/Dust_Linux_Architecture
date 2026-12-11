@@ -42,6 +42,18 @@ config TRD_ETHERCAT
 
 # ============================================================================
 
+# =================                 TRD_IMU                ====================
+
+config TRD_IMU
+    bool "IMU attitude solving thread"
+    default y
+    depends on TRD_ETHERCAT
+    help
+      订阅 EtherCAT 线程发布的原始 IMU 帧，完成静态零偏标定与四元数 EKF 姿态解算，
+      结果发布给云台等消费方。标定在启动阶段完成（HaltOnFail）。
+
+# ============================================================================
+
 # =================              TRD_CHASSIS              ====================
 
 config TRD_CHASSIS

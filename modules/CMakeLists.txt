@@ -4,7 +4,9 @@
 #
 # 模块只提供设备能力：不注册线程、不读项目配置
 #
-# 骨架阶段没有设备模块。新增模块时在这里按 CONFIG_DUST_MOD_DEV_* 建 target，
-# 由业务门禁 TRD_* select 拉起。
-#
 # ============================================================================
+
+add_library(framework_modules STATIC
+    imu/imu.cpp)
+target_include_directories(framework_modules PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(framework_modules PUBLIC framework_core framework_algorithm framework_topic)

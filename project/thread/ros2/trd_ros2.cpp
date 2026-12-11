@@ -56,14 +56,14 @@ static void OnCommand(const std_msgs::msg::UInt8MultiArray::ConstSharedPtr& mess
             DUST_LOG_WRN("ros2: /ecat/tx_pdo requires 256 bytes, received=%zu", message->data.size());
         }
         command_size_invalid_ = true;
-        ecat_tx::channel_.Publish(command);
+        ecat_tx::sub_.Publish(command);
         return;
     }
 
     command_size_invalid_ = false;
     std::copy(message->data.begin(), message->data.end(), std::begin(command.data));
     command.received_at = std::chrono::steady_clock::now();
-    ecat_tx::channel_.Publish(command);
+    ecat_tx::sub_.Publish(command);
 
     const auto now = std::chrono::steady_clock::now();
     if (last_command_log_ == std::chrono::steady_clock::time_point {} || now - last_command_log_ >= std::chrono::seconds(1))
