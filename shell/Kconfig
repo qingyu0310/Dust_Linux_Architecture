@@ -16,6 +16,16 @@ config DUST_CMD_SHELL_LOG
         Self-made log system: INF/ERR/OK/WRN with colour, DBG selectable
         streaming via log on/off. Requires the shell thread.
 
+config DUST_CMD_SHELL_SOCKET
+    bool "shell unix socket input (external scripts write commands)"
+    default n
+    select DUST_CMD_SHELL
+    help
+        Unix domain socket input source at /tmp/dust.sock (0600, single
+        client). External processes connect and write command lines; they
+        run through the same dispatcher as the terminal, so scripts get the
+        whole command set (var / log / thread / ...).
+
 config DUST_CMD_SHELL_VAR
     bool "var sub-commands (var list/get/set)"
     default n

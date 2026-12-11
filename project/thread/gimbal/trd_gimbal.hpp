@@ -2,7 +2,7 @@
  * @file trd_gimbal.hpp
  * @author qingyu
  * @brief 云台四颗达妙电机的上位机侧参数 —— 槽位与各轴控制器参数
- * @version 0.7
+ * @version 0.11
  * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
@@ -16,6 +16,7 @@
 #include <cstdint>
 #include "modules/gimbal/dm_motor_group.hpp"
 #include "modules/gimbal/pitch_down.hpp"
+#include "modules/gimbal/pitch_up.hpp"
 
 namespace thread::gimbal
 {
@@ -48,6 +49,20 @@ constexpr modules::gimbal::PitchDown::Config kPitchDownConfig = {
      0.0f    * kDegToRad,    	// position_min：0°（零位系）
      80.0f   * kDegToRad,   	// position_max：80°（零位系）
     -65.40f  * kDegToRad, 		// zero_offset：基准姿态下量测角为 -65.40°，该姿态即 0°
+};
+
+// 上 pitch 目标角默认值（度），可经 shell 变量 gimbal_target_up 修改
+constexpr float kPitchUpTargetDeg = 0.0f;
+
+// 上 pitch 控制器参数：增益与限位照下位机，重力前馈系数为辨识值
+constexpr modules::gimbal::PitchUp::Config kPitchUpConfig = {
+     1.2f,              		// kp
+     0.075f,            		// kd（阻尼增益）
+     7.0f,               		// torque_max N·m
+    -20.0f * kDegToRad,   		// position_min：-20°
+     20.0f * kDegToRad,   		// position_max：20°
+     0.041619f,         		// gravity_sin N·m
+     0.315195f,         		// gravity_cos N·m
 };
 
 } // namespace thread::gimbal

@@ -2,7 +2,7 @@
  * @file shell.cpp
  * @author qingyu
  * @brief Linux 调试台线程：poll 输入、日志泵和注册式启动
- * @version 0.2
+ * @version 0.3
  * @date 2026-11-25
  *
  * @copyright Copyright (c) 2026
@@ -11,6 +11,7 @@
 
 #include "shell.hpp"
 #include "shell_cmd.hpp"
+#include "socket_input.hpp"
 #include "token.hpp"
 #include "var.hpp"
 #include "log.hpp"
@@ -25,9 +26,18 @@
 
 namespace debug
 {
-    
+
 static Shell shell_{};
 static init::Thread thread_{};
+
+#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
+
+static constexpr const char* kSocketPath = "/tmp/dust.sock";   // 外部脚本注入命令行的套接字
+
+static SocketInput socket_input_ {};                           // 套接字输入源
+static Shell       socket_shell_ {};                           // 套接字侧独立行缓冲（与终端互不污染）
+
+#endif
 
 /**
  * @brief 调试台拍与拍之间要保留的状态
@@ -239,7 +249,10 @@ bool Shell::ProcessChar(char ch)
     {
         command_boundary = true;
         skip_lf_ = ch == '\r';
-        Log::CommitInput();
+        if (redraw_)
+        {
+            Log::CommitInput();
+        }
         if (!discard_line_ && !line_.empty())
         {
             PushHistory(line_); // 必须在 ProcessLine 之前：它会原地把行切成 token
@@ -279,8 +292,23 @@ bool Shell::ProcessChar(char ch)
             Log::SendCommandLine("command too long");
         }
     }
-    Log::UpdateInput(line_.c_str(), cursor_);
+    if (redraw_)
+    {
+        Log::UpdateInput(line_.c_str(), cursor_);
+    }
     return command_boundary;
+}
+
+/**
+ * @brief 丢掉未提交的半行与转义序列，供切换输入源时清场
+ */
+void Shell::DiscardLine()
+{
+    line_.clear();
+    escape_.clear();
+    cursor_       = 0;
+    skip_lf_      = false;
+    discard_line_ = false;
 }
 
 /**
@@ -310,17 +338,23 @@ static init::Thread::TaskResult Task(void* context)
 {
     auto& state = *static_cast<InputState*>(context);
 
-    pollfd descriptors[2] = {
+    pollfd descriptors[4] = {
         {STDIN_FILENO,  POLLIN, 0},
-        {Log::WakeFd(), POLLIN, 0}
+        {Log::WakeFd(), POLLIN, 0},
+        {-1,            POLLIN, 0},
+        {-1,            POLLIN, 0}
     };
 
-    if (!state.input_open) {
-        descriptors[0] = descriptors[1];
-    }
-    const nfds_t count = state.input_open ? 2 : 1;
+#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
+    descriptors[2].fd = socket_input_.ListenFd();
+    descriptors[3].fd = socket_input_.ClientFd();
+#endif
 
-    const int ready = ::poll(descriptors, count, -1);
+    if (!state.input_open) {
+        descriptors[0].fd = -1;   // 负描述符被 poll 忽略：只驱动发送泵
+    }
+
+    const int ready = ::poll(descriptors, 4, -1);
     if (ready < 0)
     {
         if (errno == EINTR)
@@ -360,6 +394,23 @@ static init::Thread::TaskResult Task(void* context)
         state.input_open = false;
     }
 
+#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
+    if (descriptors[2].revents & POLLIN)
+    {
+        socket_shell_.DiscardLine();   // 换客户端时丢掉上一个的半行
+        socket_input_.AcceptReady();
+    }
+    if (descriptors[3].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))
+    {
+        char buffer[256];
+        const auto size = socket_input_.ReadReady(buffer, sizeof(buffer));
+        if (size > 0)
+        {
+            socket_shell_.ProcessInput(buffer, size, ShellStopping, ServiceCommands);
+        }
+    }
+#endif
+
     Log::ConsumeWake(); // 先清计数再发送：发送期间入队的帧会重新置位，poll 立刻返回
 
     Log::SendNextFrameIfIdle();
@@ -375,8 +426,18 @@ static init::Thread::TaskResult Task(void* context)
 static bool thread_init()
 {
     Var::Init();
-    
-    return Log::Init() && Log::BeginInput();
+
+    if (!Log::Init() || !Log::BeginInput())
+    {
+        return false;
+    }
+
+#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
+    socket_shell_.SetRedraw(false);   // 套接字来的命令行不在用户终端上重绘
+    socket_input_.Init(kSocketPath);  // 起不来只告警：终端输入源照常工作
+#endif
+
+    return true;
 }
 
 /**
@@ -414,6 +475,11 @@ static void thread_stop()
 static void thread_join()
 {
     thread_.Join();
+
+#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
+    socket_input_.Close();   // 关连接、删套接字文件
+#endif
+
     Log::EndInput();
     Log::Flush();
 }

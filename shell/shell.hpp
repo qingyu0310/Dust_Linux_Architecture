@@ -2,7 +2,7 @@
  * @file shell.hpp
  * @author qingyu
  * @brief Linux 调试台：终端命令分发和日志发送驱动
- * @version 0.1
+ * @version 0.2
  * @date 2026-10-12
  *
  * @copyright Copyright (c) 2026
@@ -24,10 +24,12 @@ namespace debug
 class Shell
 {
 public:
+	using StopCheck = bool (*)();
+    using Service   = void (*)();
+
     void ProcessLine(uint8_t* line);
+
     static void PrintHelp();                            // 遍历命令表，每族一行
-    using StopCheck = bool (*)();
-    using Service = void (*)();
 
     /**
      * @brief 逐字编辑命令，在命令之间检查停止并推进日志服务
@@ -37,6 +39,9 @@ public:
      * @param between_commands 可选服务回调，命令结束且锁释放后执行
      */
     void ProcessInput(const char* buffer, size_t size, StopCheck stopping = nullptr, Service between_commands = nullptr);
+
+    void DiscardLine();                                 // 丢掉未提交的半行（换输入源时用）
+    void SetRedraw(bool on) { redraw_ = on; }           // 是否让日志后端在终端重绘输入行
 
 private:
     static constexpr size_t kHistorySize = 16;          // 保留的历史命令条数
@@ -57,6 +62,7 @@ private:
     size_t cursor_        = 0;                          // ASCII 命令光标
     bool   skip_lf_      = false;                       // CRLF 只提交一次
     bool   discard_line_ = false;                       // 超长命令丢弃至回车
+    bool   redraw_       = true;                        // 是否在终端重绘输入行（非终端输入源置 false）
 };
 
 } // namespace debug

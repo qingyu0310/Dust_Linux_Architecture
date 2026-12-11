@@ -24,3 +24,8 @@ if(CONFIG_DUST_CMD_SHELL_LOG)
         ${CMAKE_CURRENT_SOURCE_DIR}/log/transport/log_transport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/log/editor/log_editor.cpp)
 endif()
+
+if(CONFIG_DUST_CMD_SHELL_SOCKET)
+    target_sources(framework_core PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/socket_input.cpp)
+endif()

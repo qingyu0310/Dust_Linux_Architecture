@@ -2,7 +2,7 @@
  * @file ecat_rx_pdo.hpp
  * @author qingyu
  * @brief EtherCAT RxPDO 反馈线格式：下位机 → 上位机的遥控 / IMU / DJI / 达妙电机
- * @version 0.7
+ * @version 0.9
  * @date 2026-12-09
  *
  * @copyright Copyright (c) 2026
@@ -70,6 +70,8 @@ struct ImuFeedback
 {
     uint32_t source_seq;             // IMU 姿态帧序号；0 = 还没收到过姿态数据
     uint32_t sample_tick_us;         // 该帧采样时刻，MCU 本地 µs
+    float    yaw;                    // 偏航角，度
+    float    pitch;                  // 俯仰角，度
     float    quaternion[4];          // 姿态四元数 w, x, y, z
     float    gyro[3];                // 角速度，rad/s
     float    accel[3];               // 加速度，m/s²
@@ -112,7 +114,7 @@ struct GimbalFeedback
 
 static_assert(sizeof(float) == 4, "PDO requires IEEE 754 binary32");
 static_assert(sizeof(RemoteFeedback) == 28, "RemoteFeedback must be 28 bytes");
-static_assert(sizeof(ImuFeedback) == 50, "ImuFeedback must be 50 bytes");
+static_assert(sizeof(ImuFeedback) == 58, "ImuFeedback must be 58 bytes");
 static_assert(sizeof(DjiMotorFeedback) == 9, "DjiMotorFeedback must be 9 bytes");
 static_assert(sizeof(GimbalFeedback) == 13, "GimbalFeedback must be 13 bytes");
 static_assert(std::is_trivially_copyable_v<RemoteFeedback>);

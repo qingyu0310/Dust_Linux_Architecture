@@ -2,7 +2,7 @@
  * @file trd_gimbal.cpp
  * @author qingyu
  * @brief 云台线程 —— 达妙电机组调度（状态检查、重试使能、命令下发）
- * @version 0.21
+ * @version 0.25
  * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
@@ -34,10 +34,11 @@ using namespace topic::ecat_rx_pdo;
 static init::Thread thread_ {};
 
 static modules::gimbal::PitchDown pitch_down_ {};      // 下 pitch 控制器
+static modules::gimbal::PitchUp   pitch_up_ {};        // 上 pitch 控制器
 
-static Subscriber<Feedback> sub_ {feedback_channel_};  		// 反馈订阅者
+static Subscriber<Feedback> sub_ { feedback_channel_};  	// 反馈订阅者
 
-static modules::gimbal::DmMotorGroup<kMotorCount> motors_ {command_channel_, sub_};  	// 达妙电机组
+static modules::gimbal::DmMotorGroup<kMotorCount> motors_ { command_channel_, sub_ };  	// 达妙电机组
 
 static std::chrono::steady_clock::time_point last_tick_ {};  		// 上一拍时刻
 static bool have_last_tick_ = false;              				 	// 是否已有上一拍时刻
@@ -45,6 +46,7 @@ static bool have_last_tick_ = false;              				 	// 是否已有上一拍
 static std::mutex var_mutex_;       								// shell 变量的访问锁
 static uint8_t    shell_cmd_  = 0;  								// 1 = 持续给四颗电机发失能命令
 static float      target_down_deg_ = kPitchDownTargetDeg;  			// 下 pitch 目标角（度）
+static float      target_up_deg_   = kPitchUpTargetDeg;    			// 上 pitch 目标角（度）
 static uint8_t    retry_slot_ = 0;  								// 触发 Retry 的槽，OnRetry 只处理它
 
 /**
@@ -74,11 +76,13 @@ static init::Thread::TaskResult Task(void* context)
 
     uint8_t disable         = 0;
     float   target_down_deg = 0.0f;
+    float   target_up_deg   = 0.0f;
 
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
         disable         = shell_cmd_;
         target_down_deg = target_down_deg_;
+        target_up_deg   = target_up_deg_;
     }
 
     float torque[kMotorCount] {};
@@ -93,6 +97,7 @@ static init::Thread::TaskResult Task(void* context)
         }
 
         pitch_down_.Reset();
+        pitch_up_.Reset();
 
         motors_.Publish(torque, cmd);
 
@@ -111,6 +116,7 @@ static init::Thread::TaskResult Task(void* context)
         }
 
         pitch_down_.Reset();
+        pitch_up_.Reset();
 
         motors_.Publish(torque, cmd);
 
@@ -124,6 +130,7 @@ static init::Thread::TaskResult Task(void* context)
         retry_slot_ = status.slot;
 
         pitch_down_.Reset();
+        pitch_up_.Reset();
 
         DUST_LOG_WRN("gimbal retry: st=%u/%u/%u/%u (0=未上电 1=失能 2=使能 3=错误)",
                      static_cast<unsigned>(feedback.motor[0].status), static_cast<unsigned>(feedback.motor[1].status),
@@ -137,10 +144,12 @@ static init::Thread::TaskResult Task(void* context)
         cmd[i] = Cmd::Normal;
     }
 
-    // 只接槽 3：其余三槽的控制器各自落定时再填，本拍仍是零力矩
+    // 接槽 2（上 pitch）与槽 3（下 pitch）：其余两槽的控制器各自落定时再填，本拍仍是零力矩
     const uint8_t down_slot = static_cast<uint8_t>(Slot::DownPitch);
+    const uint8_t up_slot   = static_cast<uint8_t>(Slot::UpPitch);
 
     torque[down_slot] = pitch_down_.Compute(feedback.motor[down_slot], target_down_deg * kDegToRad, dt);
+    torque[up_slot]   = pitch_up_.Compute(feedback.imu, feedback.motor[up_slot], target_up_deg * kDegToRad, dt);
 
     motors_.Publish(torque, cmd);
 
@@ -150,6 +159,19 @@ static init::Thread::TaskResult Task(void* context)
                  static_cast<double>((-feedback.motor[down_slot].position - kPitchDownConfig.zero_offset) * kRadToDeg),
                  static_cast<double>(feedback.motor[down_slot].omega),
                  static_cast<double>(torque[down_slot]), static_cast<double>(dt));
+
+    DUST_LOG_DBG("gimbal_pitch_up",
+                 "target=%.2f now=%.2f omega=%.3f gyro=%.3f/%.3f/%.3f torque=%.2f tau_out=%.2f st=%u dt=%.3f",
+                 static_cast<double>(target_up_deg),
+                 static_cast<double>(feedback.imu.pitch),
+                 static_cast<double>(feedback.motor[up_slot].omega),
+                 static_cast<double>(feedback.imu.gyro[0]),
+                 static_cast<double>(feedback.imu.gyro[1]),
+                 static_cast<double>(feedback.imu.gyro[2]),
+                 static_cast<double>(torque[up_slot]),
+                 static_cast<double>(feedback.motor[up_slot].torque),
+                 static_cast<unsigned>(feedback.motor[up_slot].status),
+                 static_cast<double>(dt));
 
     return init::Thread::TaskResult::Continue;
 }
@@ -188,6 +210,14 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
 bool thread_init()
 {
     pitch_down_.Init(kPitchDownConfig);
+    pitch_up_.Init(kPitchUpConfig);
+
+    DUST_LOG_INF("gimbal pitch_up: kp=%.1f kd=%.1f tmax=%.1f range=%.1f/%.1f deg gravity=%.6f/%.6f",
+                 static_cast<double>(kPitchUpConfig.kp), static_cast<double>(kPitchUpConfig.kd),
+                 static_cast<double>(kPitchUpConfig.torque_max),
+                 static_cast<double>(kPitchUpConfig.position_min * kRadToDeg),
+                 static_cast<double>(kPitchUpConfig.position_max * kRadToDeg),
+                 static_cast<double>(kPitchUpConfig.gravity_sin), static_cast<double>(kPitchUpConfig.gravity_cos));
 
     DUST_LOG_INF("gimbal pitch_down: kp=%.1f kd=%.1f tmax=%.1f range=%.1f/%.1f deg zero=%.2f deg",
                  static_cast<double>(kPitchDownConfig.kp), static_cast<double>(kPitchDownConfig.kd),
@@ -248,5 +278,6 @@ REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_star
 
 REGISTER_SHELL_VAR("gimbal_cmd_", shell_cmd_, var_mutex_);
 REGISTER_SHELL_VAR("gimbal_target_down", target_down_deg_, var_mutex_);
+REGISTER_SHELL_VAR("gimbal_target_up", target_up_deg_, var_mutex_);
 
 } // namespace thread::gimbal
