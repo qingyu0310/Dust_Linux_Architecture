@@ -2,7 +2,7 @@
  * @file pitch_down.hpp
  * @author qingyu
  * @brief 下 pitch 力矩律：目标平滑 → 位置环 → 限位单向 → 输出取反
- * @version 0.5
+ * @version 0.7
  * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
@@ -105,6 +105,22 @@ public:
         return -torque;   // 输出取反：回到 PDO 原始方向
     }
 
+    /**
+     * @brief 本轴是否已到达目标附近（上 pitch 的接管门禁用）
+     *
+     * 量测角与目标之差在 ±band 内即认为到位；量测非有限值时判为未到位。
+     *
+     * @param motor  本槽电机反馈（PDO 原始值，未取反）
+     * @param target 目标关节角 rad（零位系）
+     * @return true=已在目标附近（±kReachBand 内）
+     */
+    bool Reached(const topic::ecat_rx_pdo::GimbalFeedback& motor, float target) const
+    {
+        const float now = -motor.position - config_.zero_offset;
+
+        return std::isfinite(now) && std::fabs(now - target) <= kReachBand;
+    }
+
     void Reset()
     {
         pid_.Reset();
@@ -192,11 +208,13 @@ private:
         bool  initialized_  = false;  				// 是否已用当前角起步
     };
 
-    static constexpr float kCurveDuration = 2.0f;   // 目标平滑时长 s
+    static constexpr float kCurveDuration = 2.0f;              			// 目标平滑时长 s
+	static constexpr float kDegToRad 	  = 0.017453292519943295f;
+    static constexpr float kReachBand     = 10.f * kDegToRad;     		// 到位判据 ±5°（rad），上 pitch 接管门禁用
 
-    Config        config_ {};   					// 静态配置，Init 后不变
-    alg::pid::Pid pid_    {};      					// 位置环
-    Curve         curve_  {};    					// 目标平滑
+    Config        config_ {};   										// 静态配置，Init 后不变
+    alg::pid::Pid pid_    {};      										// 位置环
+    Curve         curve_  {};    										// 目标平滑
 };
 
 } // namespace modules::gimbal

@@ -41,4 +41,5 @@ Diagnostics:
     - no_member
     - "#pragma_messages"
     - anon_bitfield_qualifiers
+    - builtin_definition        # Eigen 的 xmmintrin.h 在 clang 下报这个，仅 IDE 噪声
     - -Wint-to-pointer-cast

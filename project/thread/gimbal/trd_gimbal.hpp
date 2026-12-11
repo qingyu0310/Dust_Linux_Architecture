@@ -2,7 +2,7 @@
  * @file trd_gimbal.hpp
  * @author qingyu
  * @brief 云台四颗达妙电机的上位机侧参数 —— 槽位与各轴控制器参数
- * @version 0.11
+ * @version 0.18
  * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
@@ -54,15 +54,18 @@ constexpr modules::gimbal::PitchDown::Config kPitchDownConfig = {
 // 上 pitch 目标角默认值（度），可经 shell 变量 gimbal_target_up 修改
 constexpr float kPitchUpTargetDeg = 0.0f;
 
-// 上 pitch 控制器参数：增益与限位照下位机，重力前馈系数为辨识值
+
+// 上 pitch 控制器参数：LQR + ESO（增益由 scripts/gimbal_lqr_tune.py 离线整定）
 constexpr modules::gimbal::PitchUp::Config kPitchUpConfig = {
-     1.2f,              		// kp
-     0.075f,            		// kd（阻尼增益）
-     7.0f,               		// torque_max N·m
-    -20.0f * kDegToRad,   		// position_min：-20°
-     20.0f * kDegToRad,   		// position_max：20°
-     0.041619f,         		// gravity_sin N·m
-     0.315195f,         		// gravity_cos N·m
+    { 14.395659f, 0.814277f },                 // LQR K=[角度项, 角速度项]（Q=diag(800,2)、R=3）
+    20.0f,                                     // ESO 带宽 ωo rad/s（β 由 Eso<3> 内部按二项式生成）
+    287.109f,                                  // eso_b0 = 1/J（J=0.003483 实测辨识）
+    7.0f,                                      // torque_max N·m
+    -20.0f * kDegToRad,                        // position_min：-20°
+     20.0f * kDegToRad,                        // position_max：20°
+    0.05f,                                     // speed_thresh：|ω|<0.05 rad/s 视为停住，冻结 ESO
+    0.05f  * kDegToRad,                        // deadband：0.05° 误差死区
+    100.0f,                                    // freeze_div：停住时 ESO 每 100 拍更新一次
 };
 
 } // namespace thread::gimbal

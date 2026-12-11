@@ -2,7 +2,7 @@
  * @file trd_gimbal.cpp
  * @author qingyu
  * @brief 云台线程 —— 达妙电机组调度（状态检查、重试使能、命令下发）
- * @version 0.25
+ * @version 0.34
  * @date 2026-12-10
  *
  * @copyright Copyright (c) 2026
@@ -21,6 +21,7 @@
 #include "var.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <thread>
 
@@ -47,6 +48,7 @@ static std::mutex var_mutex_;       								// shell 变量的访问锁
 static uint8_t    shell_cmd_  = 0;  								// 1 = 持续给四颗电机发失能命令
 static float      target_down_deg_ = kPitchDownTargetDeg;  			// 下 pitch 目标角（度）
 static float      target_up_deg_   = kPitchUpTargetDeg;    			// 上 pitch 目标角（度）
+static bool       up_takeover_ = false;                            	// 上 pitch 本拍是否接管（用于状态跳变日志）
 static uint8_t    retry_slot_ = 0;  								// 触发 Retry 的槽，OnRetry 只处理它
 
 /**
@@ -77,7 +79,6 @@ static init::Thread::TaskResult Task(void* context)
     uint8_t disable         = 0;
     float   target_down_deg = 0.0f;
     float   target_up_deg   = 0.0f;
-
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
         disable         = shell_cmd_;
@@ -149,7 +150,34 @@ static init::Thread::TaskResult Task(void* context)
     const uint8_t up_slot   = static_cast<uint8_t>(Slot::UpPitch);
 
     torque[down_slot] = pitch_down_.Compute(feedback.motor[down_slot], target_down_deg * kDegToRad, dt);
-    torque[up_slot]   = pitch_up_.Compute(feedback.imu, feedback.motor[up_slot], target_up_deg * kDegToRad, dt);
+
+    // 上 pitch 接管门禁：由下 pitch 自己判断是否已到达工作点（±5°，PitchDown::kReachBand），到位才允许出力
+    const bool up_allowed = pitch_down_.Reached(feedback.motor[down_slot], target_down_deg * kDegToRad);
+
+    const float down_now_deg = (-feedback.motor[down_slot].position - kPitchDownConfig.zero_offset) * kRadToDeg;   // 仅用于跳变日志
+
+    if (up_allowed != up_takeover_)
+    {
+        up_takeover_ = up_allowed;
+
+        if (up_allowed)
+        {
+            DUST_LOG_OK("gimbal up pitch takeover: down=%.2f deg target=%.2f deg", static_cast<double>(down_now_deg), static_cast<double>(target_down_deg));
+        }
+        else
+        {
+            DUST_LOG_WRN("gimbal up pitch released: down=%.2f deg target=%.2f deg", static_cast<double>(down_now_deg), static_cast<double>(target_down_deg));
+        }
+    }
+
+    if (up_allowed)
+    {
+        torque[up_slot] = pitch_up_.Compute(feedback.imu, feedback.motor[up_slot], target_up_deg * kDegToRad, dt);
+    }
+    else
+    {
+        pitch_up_.Reset();   // 不接管时清控制器状态，接管瞬间从零开始
+    }
 
     motors_.Publish(torque, cmd);
 
@@ -161,13 +189,16 @@ static init::Thread::TaskResult Task(void* context)
                  static_cast<double>(torque[down_slot]), static_cast<double>(dt));
 
     DUST_LOG_DBG("gimbal_pitch_up",
-                 "target=%.2f now=%.2f omega=%.3f gyro=%.3f/%.3f/%.3f torque=%.2f tau_out=%.2f st=%u dt=%.3f",
+                 "target=%.2f now=%.2f mpos=%.2f e_deg=%.2f omega=%.3f gyro=%.3f/%.3f/%.3f z3=%.1f torque=%.2f tau_out=%.2f st=%u dt=%.3f",
                  static_cast<double>(target_up_deg),
                  static_cast<double>(feedback.imu.pitch),
+                 static_cast<double>(feedback.motor[up_slot].position * kRadToDeg),
+                 static_cast<double>(pitch_up_.LastError() * kRadToDeg),
                  static_cast<double>(feedback.motor[up_slot].omega),
                  static_cast<double>(feedback.imu.gyro[0]),
                  static_cast<double>(feedback.imu.gyro[1]),
                  static_cast<double>(feedback.imu.gyro[2]),
+                 static_cast<double>(pitch_up_.LastDisturbance()),
                  static_cast<double>(torque[up_slot]),
                  static_cast<double>(feedback.motor[up_slot].torque),
                  static_cast<unsigned>(feedback.motor[up_slot].status),
@@ -212,12 +243,12 @@ bool thread_init()
     pitch_down_.Init(kPitchDownConfig);
     pitch_up_.Init(kPitchUpConfig);
 
-    DUST_LOG_INF("gimbal pitch_up: kp=%.1f kd=%.1f tmax=%.1f range=%.1f/%.1f deg gravity=%.6f/%.6f",
-                 static_cast<double>(kPitchUpConfig.kp), static_cast<double>(kPitchUpConfig.kd),
+    DUST_LOG_INF("gimbal pitch_up: K=[%.3f, %.4f] wo=%.1f b0=%.1f tmax=%.1f range=%.1f/%.1f deg",
+                 static_cast<double>(kPitchUpConfig.lqr_k[0]), static_cast<double>(kPitchUpConfig.lqr_k[1]),
+                 static_cast<double>(kPitchUpConfig.eso_bandwidth), static_cast<double>(kPitchUpConfig.eso_b0),
                  static_cast<double>(kPitchUpConfig.torque_max),
                  static_cast<double>(kPitchUpConfig.position_min * kRadToDeg),
-                 static_cast<double>(kPitchUpConfig.position_max * kRadToDeg),
-                 static_cast<double>(kPitchUpConfig.gravity_sin), static_cast<double>(kPitchUpConfig.gravity_cos));
+                 static_cast<double>(kPitchUpConfig.position_max * kRadToDeg));
 
     DUST_LOG_INF("gimbal pitch_down: kp=%.1f kd=%.1f tmax=%.1f range=%.1f/%.1f deg zero=%.2f deg",
                  static_cast<double>(kPitchDownConfig.kp), static_cast<double>(kPitchDownConfig.kd),
