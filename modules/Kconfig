@@ -1,4 +1,24 @@
 # modules/Kconfig —— 设备模块能力（在 driver/topic 之上）。
 # 架构层能力默认 n，由业务层 select 拉起。
-#
-# 骨架阶段没有设备模块。新增模块时照 DUST_MOD_DEV_XXX 命名。
+
+config DUST_MOD_DEV_IMU
+    bool "IMU module"
+    default n
+    select DUST_FLT_QUATERNION_EKF
+    select DUST_TPC_IMU_TO
+    help
+      IMU attitude solving module: static bias calibration + quaternion EKF
+      (modules/imu/imu.{hpp,cpp}).
+
+config DUST_MOD_DEV_GIMBAL
+    bool "Gimbal module"
+    default n
+    select DUST_CTL_PID
+    select DUST_CTL_LQR
+    select DUST_OBS_ESO
+    select DUST_MATH_ANGLE
+    select DUST_MATH_CURVE
+    select DUST_TPC_IMU_TO
+    help
+      Gimbal axes (PitchUp / PitchDown / Yaw) + manager with its own thread
+      and subscriptions (modules/gimbal/gimbal.{hpp,cpp}).

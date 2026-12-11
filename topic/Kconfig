@@ -21,3 +21,9 @@ config DUST_TPC_ECAT_RX_PDO
     default n
     help
       RxPDO（下位机 → 上位机）线格式载荷：遥控 / IMU / DJI 电机反馈。
+
+config DUST_TPC_IMU_TO
+    bool "IMU raw and attitude topics"
+    default n
+    help
+      EtherCAT 原始 IMU 帧与解算后姿态的进程内发布订阅契约（topic/imu/imu.hpp）。

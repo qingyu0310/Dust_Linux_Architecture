@@ -12,7 +12,8 @@ config DUST_FLT_KALMAN_EKF
     default n
     select DUST_FLT_KALMAN
     help
-      Extended Kalman filter on top of the kalman filter (algorithm/filter/kalman/ekf.hpp).
+      Extended Kalman filter engines (algorithm/filter/kalman/ekf.hpp,
+      algorithm/filter/kalman/kalman_ekf.hpp).
 
 config DUST_FLT_QUATERNION
     bool "quaternion attitude"
@@ -20,8 +21,40 @@ config DUST_FLT_QUATERNION
     help
       Quaternion attitude helpers (algorithm/filter/attitude/quaternion_attitude.hpp).
 
+config DUST_FLT_QUATERNION_EKF
+    bool "quaternion attitude EKF"
+    default n
+    select DUST_FLT_KALMAN_EKF
+    help
+      Quaternion attitude EKF (algorithm/filter/quaternion/quaternion.hpp,
+      algorithm/filter/quaternion/quaternion.cpp).
+
+config DUST_CTL_PID
+    bool "PID controller"
+    default n
+    help
+      Positional PID controller (algorithm/controller/pid/pid.{hpp,cpp}).
+
+config DUST_CTL_LQR
+    bool "LQR controller"
+    default n
+    help
+      Discrete LQR controller (algorithm/controller/lqr/lqr.hpp).
+
+config DUST_OBS_ESO
+    bool "linear extended state observer"
+    default n
+    help
+      Nth-order linear extended state observer (algorithm/observer/eso/eso.hpp).
+
 config DUST_MATH_ANGLE
     bool "angle helpers"
     default n
     help
       Angle wrap/compare helpers (algorithm/math/angle.hpp).
+
+config DUST_MATH_CURVE
+    bool "trajectory curve"
+    default n
+    help
+      Fifth-order polynomial target curve (algorithm/trajectory/curve.hpp).

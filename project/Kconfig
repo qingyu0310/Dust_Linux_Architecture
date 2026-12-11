@@ -48,6 +48,8 @@ config TRD_IMU
     bool "IMU attitude solving thread"
     default y
     depends on TRD_ETHERCAT
+    select DUST_MOD_DEV_IMU
+    select DUST_TPC_IMU_TO
     help
       订阅 EtherCAT 线程发布的原始 IMU 帧，完成静态零偏标定与四元数 EKF 姿态解算，
       结果发布给云台等消费方。标定在启动阶段完成（HaltOnFail）。
@@ -60,6 +62,7 @@ config TRD_CHASSIS
     bool "Host-side chassis closed-loop control thread"
     default y
     depends on TRD_ETHERCAT
+    select DUST_CTL_PID
     help
       上位机四轮全向底盘速度环：遥控与电机反馈从 EtherCAT 线程的 topic 读取，
       算出四轮电流后经 topic 交给 EtherCAT 线程写入 RxPDO 电机命令区。
@@ -73,6 +76,7 @@ config TRD_GIMBAL
     bool "Gimbal control thread"
     default y
     depends on TRD_ETHERCAT
+    select DUST_MOD_DEV_GIMBAL
     help
       达妙云台控制线程：读取 GimbalFeedback，计算 yaw/pitch 力矩后写入 GimbalCommand。
       PDO 云台区布局见 doc/达妙电机PDO控制与反馈规划-2026-12-09.md。

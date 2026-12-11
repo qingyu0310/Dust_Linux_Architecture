@@ -41,7 +41,11 @@ add_subdirectory(thread)
 # ============================================================================
 
 target_link_libraries(dust_app PRIVATE
-    framework_core framework_algorithm framework_topic framework_modules)
+    framework_core framework_algorithm framework_topic)
+
+if(CONFIG_DUST_MOD_DEV_IMU OR CONFIG_DUST_MOD_DEV_GIMBAL)
+    target_link_libraries(dust_app PRIVATE framework_modules)
+endif()
 
 if(CONFIG_DUST_COM_ETHERCAT)
     target_link_libraries(dust_app PRIVATE framework_ethercat)

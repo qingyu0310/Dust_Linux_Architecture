@@ -18,9 +18,11 @@ namespace thread::imu
 {
 
 static modules::imu::ImuManager imu_ {};
-static modules::imu::ImuOffsetData offset {
-    {0.010152f, 0.012096f, -0.008469f},   // gyro_offset rad/s
-    {-0.003653f, 0.014968f, 1.101844f},   // accel_offset m/s²
+
+static modules::imu::ImuOffsetData offset 
+{
+    { 0.010152f, 0.012096f, -0.008469f},   // gyro_offset rad/s
+    {-0.003653f, 0.014968f,  1.101844f},   // accel_offset m/s²
 };
 
 /**

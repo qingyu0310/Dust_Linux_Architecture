@@ -1,0 +1,172 @@
+/**
+ * @file gimbal.hpp
+ * @author qingyu
+ * @brief 云台总合管理类：持有两个 pitch 轴，统一门禁/健康/协调；线程与收发在 trd_gimbal
+ * @version 3.0
+ * @date 2026-12-11
+ *
+ * @copyright Copyright (c) 2026
+ *
+ * 分层：trd_gimbal 管线程、订阅者与发布者；本类只做纯计算与状态管理，
+ * 每拍由 trd_gimbal 喂入 feedback/attitude/dt，输出力矩与命令状态。
+ * 当前只接两个 pitch 轴；大/小 yaw 槽位保留（PDO 四槽），零力矩透传。
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <mutex>
+#include "modules/gimbal/pitch_down.hpp"
+#include "modules/gimbal/pitch_up.hpp"
+#include "modules/motor/dm_motor.hpp"
+#include "topic/gimbal/gimbal.hpp"
+#include "topic/imu/imu.hpp"
+
+namespace modules::gimbal
+{
+
+inline constexpr uint8_t kSlotCount = topic::gimbal::kMotorSlots;   // 云台电机槽数（4）
+inline constexpr float   kDegToRad  = 0.017453292519943295f;        // 度 → 弧度
+inline constexpr float   kRadToDeg  = 57.29577951308232f;           // 弧度 → 度
+
+/**
+ * @brief 云台槽位（= PDO 云台块数组下标）
+ */
+enum class Slot : uint8_t
+{
+    BigYaw    = 0,   // 大 yaw
+    SmallYaw  = 1,   // 小 yaw
+    UpPitch   = 2,   // 上 pitch
+    DownPitch = 3,   // 下 pitch
+};
+
+/**
+ * @brief 云台总合管理类
+ */
+class GimbalManager final
+{
+public:
+    /**
+     * @brief 轴参数（yaw 暂未接入）
+     */
+    struct Config
+    {
+        PitchUp::Config   pitch_up {};
+        PitchDown::Config pitch_down {};
+        float target_up   = 0.0f;   // 默认目标 rad
+        float target_down = 0.0f;   // 默认目标 rad
+    };
+
+    /**
+     * @brief 单拍输出：四槽力矩 + 命令状态 + 重试请求
+     */
+    struct Output
+    {
+        float                  torque[kSlotCount] {};               // 四槽力矩 N·m
+        topic::gimbal::Cmd     cmd = topic::gimbal::Cmd::Normal;    // 统一命令状态
+        bool                   need_retry = false;                  // 需要 Retry 使能
+        uint8_t                retry_slot = 0;                      // 触发重试的槽
+    };
+
+    /**
+     * @brief 初始化各轴参数（不使能）
+     * @param config 轴参数
+     * @return true=成功
+     */
+    bool Init(const Config& config);
+
+    /**
+     * @brief 设置调试失能
+     * @param disable true=各轴失能、零力矩
+     */
+    void SetDisable(bool disable);
+
+    /**
+     * @brief 设置目标角（线程安全；仅 UpPitch / DownPitch 生效）
+     * @param slot 槽位
+     * @param rad  目标角 rad
+     */
+    void SetTarget(Slot slot, float rad);
+
+    /**
+     * @brief 单拍：门禁 → 健康 → 协调 → 填输出（不发布、不阻塞）
+     * @param feedback 本拍云台反馈
+     * @param attitude 本拍姿态解算结果（新鲜度由调用方判断）
+     * @param dt       实测周期 s
+     * @param out      本拍输出
+     */
+    void Tick(const topic::gimbal::Feedback& feedback,
+              const topic::imu::Attitude& attitude,
+              float dt,
+              Output& out);
+
+    /**
+     * @brief 使能单个电机（I/O 由调用方注入，父类执行 50 帧序列）
+     * @param slot         槽位
+     * @param send_enable  发送 Enable 帧
+     * @param send_normal  发送 Normal 帧
+     * @param read_state   读取本槽当前状态
+     * @return true=使能成功
+     */
+    template <typename SendEnable, typename SendNormal, typename ReadState>
+    bool EnableSlot(uint8_t slot, SendEnable&& send_enable, SendNormal&& send_normal, ReadState&& read_state)
+    {
+        return VisitAxis(slot, [&](auto& axis)
+        {
+            return axis.Enable(send_enable, send_normal, read_state);
+        });
+    }
+
+    /**
+     * @brief 协议反馈 → 电机反馈（唯一协议转换点）
+     * @param raw PDO 云台反馈
+     * @return 电机原始反馈
+     */
+    static motor::Feedback ToMotor(const topic::ecat_rx_pdo::GimbalFeedback& raw);
+
+    /**
+     * @brief 本槽是否已错误锁存（重试前判断用；yaw 槽恒 false）
+     * @param slot 槽位
+     */
+    bool Faulted(uint8_t slot)
+    {
+        return VisitAxis(slot, [](auto& axis) { return axis.Faulted(); });
+    }
+
+private:
+    void ResetAll();
+
+    /**
+     * @brief 两轴按槽位顺序遍历（void 操作用）
+     */
+    template <typename Fn>
+    void ForEach(Fn&& fn)
+    {
+        fn(pitch_up_);
+        fn(pitch_down_);
+    }
+
+    /**
+     * @brief 按槽位分发到具体轴（统一返回 bool；yaw 槽暂未接，返回 false）
+     */
+    template <typename Fn>
+    bool VisitAxis(uint8_t slot, Fn&& fn)
+    {
+        switch (slot)
+        {
+            case static_cast<uint8_t>(Slot::UpPitch):   return fn(pitch_up_);
+            case static_cast<uint8_t>(Slot::DownPitch): return fn(pitch_down_);
+            default:                                    return false;
+        }
+    }
+
+    PitchUp   pitch_up_   {};   // 上 pitch
+    PitchDown pitch_down_ {};   // 下 pitch
+
+    std::mutex control_mutex_;          // 保护下面三个 shell 可写量
+    bool       disable_     = false;    // 调试失能
+    float      target_up_   = 0.0f;     // 上 pitch 目标 rad
+    float      target_down_ = 0.0f;     // 下 pitch 目标 rad
+};
+
+} // namespace modules::gimbal
