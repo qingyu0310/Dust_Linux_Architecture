@@ -44,7 +44,7 @@ static bool  target_valid_[kMotorCount] {};       	// 闭环切入首拍不做�
 
 static Subscriber<Feedback>                feedback_sub_ {pub_};                   // 反馈订阅者（遥控 + 电机）
 static Subscriber<topic::gimbal::Feedback> gimbal_sub_   {topic::gimbal::pub_};    // 云台反馈（取大小 yaw 关节角）
-static topic::gimbal::Feedback             gimbal_cache_ {};                        // 最新一帧云台反馈
+static topic::gimbal::Feedback             gimbal_cache_ {};                        		// 最新一帧云台反馈
 
 static std::chrono::steady_clock::time_point last_tick_ {};  	 // 上一拍时刻
 static bool have_last_tick_ = false;              				 // 是否已有上一拍时刻
@@ -182,8 +182,8 @@ static init::Thread::TaskResult Task(void* context)
         const float vx_cmd = feedback.remote.axis[0] * v_limit;
         const float vy_cmd = feedback.remote.axis[1] * v_limit;
 
-        const auto&   big_cfg    = thread::gimbal::kBigYawConfig.motor;
-        const auto&   small_cfg  = thread::gimbal::kSmallYawConfig.motor;
+        const auto&   big_cfg   = thread::gimbal::kBigYawConfig.motor;
+        const auto&   small_cfg = thread::gimbal::kSmallYawConfig.motor;
         const uint8_t big_slot   = static_cast<uint8_t>(thread::gimbal::Slot::BigYaw);
         const uint8_t small_slot = static_cast<uint8_t>(thread::gimbal::Slot::SmallYaw);
 

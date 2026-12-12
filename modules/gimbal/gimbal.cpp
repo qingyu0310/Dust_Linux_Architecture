@@ -229,6 +229,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     const motor::Feedback small_raw   = ToMotor(feedback.motor[small_yaw]);
     const motor::Joint    big_joint   = big_yaw_.ToJoint(big_raw);
     const motor::Joint    small_joint = small_yaw_.ToJoint(small_raw);
+    const motor::Joint    down_joint  = pitch_down_.ToJoint(ToMotor(feedback.motor[down]));
 
     const float world_yaw = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(attitude.yaw * kDegToRad)));
 
@@ -240,7 +241,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     float big_target   = 0.0f;
     float small_target = 0.0f;
     float world_target = 0.0f;
-    yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, dt,
+    yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, down_joint.position, dt,
                      big_target, small_target, world_target);
 
     const float world_omega      = -attitude.gyro[2];   // IMU 倒装（roll≈±180°），gyro_z 与 world_yaw 反向
@@ -253,8 +254,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 
     out.torque[down] = pitch_down_.Step(ToMotor(feedback.motor[down]), PitchDownInput{target_down, dither_down}, dt);
     out.torque[up]   = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{attitude.pitch * kDegToRad, target_up}, dt);
-
-    const motor::Joint down_joint = pitch_down_.ToJoint(ToMotor(feedback.motor[down]));
+    out.down_pitch_done = pitch_down_.Reached(down_joint, target_down);
 
     // 最终发送力矩保护：非有限值 / 严格超限立即锁 0；正常满幅饱和连续超过 200 拍（200 ms）锁 0
     static constexpr uint16_t kSatFramesLimit = 200;

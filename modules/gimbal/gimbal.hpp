@@ -69,8 +69,9 @@ public:
     {
         float                  torque[kSlotCount] {};               // 四槽力矩 N·m
         topic::gimbal::Cmd     cmd = topic::gimbal::Cmd::Normal;    // 统一命令状态
-        bool                   need_retry = false;                  // 需要 Retry 使能
-        uint8_t                retry_slot = 0;                      // 触发重试的槽
+        bool                   need_retry      = false;             // 需要 Retry 使能
+        uint8_t                retry_slot      = 0;                 // 触发重试的槽
+        bool                   down_pitch_done = false;             // 下 pitch 残差是否在 ±1° 内（完成工作）
     };
 
     /**
@@ -118,10 +119,7 @@ public:
      * @param dt       实测周期 s
      * @param out      本拍输出
      */
-    void Tick(const topic::gimbal::Feedback& feedback,
-              const topic::imu::Attitude& attitude,
-              float dt,
-              Output& out);
+    void Tick(const topic::gimbal::Feedback& feedback, const topic::imu::Attitude& attitude, float dt, Output& out);
 
     /**
      * @brief 使能单个电机（I/O 由调用方注入，父类执行 50 帧序列）
@@ -193,17 +191,21 @@ private:
     PitchUp   pitch_up_   {};   // 上 pitch
     PitchDown pitch_down_ {};   // 下 pitch
 
-    std::mutex control_mutex_;                // 保护下面五个 shell 可写量
+    std::mutex control_mutex_;                 // 保护下面五个 shell 可写量
     bool       disable_           = false;     // 调试失能
     bool       over_torque_latch_ = false;     // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
     uint16_t   sat_frames_[kSlotCount] {};     // 各轴连续满幅饱和拍数
+
     float      target_big_yaw_    = 0.0f;      // 大 yaw 目标 rad
-    float      target_small_yaw_ = 0.0f;      // 小 yaw 目标 rad
-    float      target_up_        = 0.0f;      // 上 pitch 目标 rad
-    float      target_down_      = 0.0f;      // 下 pitch 目标 rad
-    float      dither_big_yaw_   = 0.0f;      // 大 yaw 环内力矩叠加 N·m
-    float      dither_small_yaw_ = 0.0f;      // 小 yaw 环内力矩叠加 N·m
-    float      dither_down_      = 0.0f;      // 下 pitch 环内力矩叠加 N·m
+    float      target_small_yaw_  = 0.0f;      // 小 yaw 目标 rad
+
+    float      target_up_         = 0.0f;      // 上 pitch 目标 rad
+    float      target_down_       = 0.0f;      // 下 pitch 目标 rad
+
+    float      dither_big_yaw_    = 0.0f;      // 大 yaw 环内力矩叠加 N·m
+    float      dither_small_yaw_  = 0.0f;      // 小 yaw 环内力矩叠加 N·m
+	
+    float      dither_down_       = 0.0f;      // 下 pitch 环内力矩叠加 N·m
 };
 
 } // namespace modules::gimbal

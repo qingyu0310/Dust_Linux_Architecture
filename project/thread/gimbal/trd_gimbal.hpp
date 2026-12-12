@@ -74,7 +74,7 @@ constexpr modules::gimbal::PitchDown::Config kPitchDownConfig
     -5.0f    * kDegToRad,      									// position_min：-5°（零位系）
      60.0f   * kDegToRad,      									// position_max：60°（零位系）
      2.0f,                     									// curve_duration：目标平滑时长 s
-     10.0f   * kDegToRad,      									// reach_band：到位判据 ±10°（上 pitch 接管门禁）
+     1.0f    * kDegToRad,      									// reach_band：到位判据 ±1°（残差 1° 内视为完成工作）
      0.839810f,                									// gravity_cos：重力前馈 cos(q) 系数 N·m（阶段 1 辨识）
      0.051542f,                									// gravity_sin：重力前馈 sin(q) 系数 N·m（阶段 1 辨识）
 };

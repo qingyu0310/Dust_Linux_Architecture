@@ -30,8 +30,9 @@ namespace modules::gimbal
 class YawCoop
 {
 public:
-    static constexpr float kYawRateLimitRad   = 3.141592653589793f;              // 遥控打满世界角速度 rad/s
-    static constexpr float kSmallSoftLimitRad = 30.0f * 0.017453292519943295f;   // 小 yaw 软限 ±30°（留足 ±45° 缓冲）
+    static constexpr float kYawRateLimitRad    = 3.141592653589793f;              // 遥控打满世界角速度 rad/s
+    static constexpr float kSmallSoftLimitRad  = 30.0f * 0.017453292519943295f;   // 小 yaw 满额软限 ±30°（留足 ±45° 缓冲）
+    static constexpr float kDownPitchFullRad   = 45.0f * 0.017453292519943295f;   // 下 pitch >= 45° 时小 yaw 软限满额，0° 时为 0°
 
     void Init(float big_joint, float world_yaw)
     {
@@ -64,6 +65,7 @@ public:
                 float world_yaw,
                 float big_joint,
                 float small_joint,
+                float down_pitch,
                 float dt,
                 float& big_target,
                 float& small_target,
@@ -75,9 +77,13 @@ public:
         const float base     = Wrap(world_yaw - big_joint - small_joint);
         const float body_ref = Wrap(world_ref_ - base);
 
-        // 目标需求给到小轴；超出软限的部分推给大轴参考
+        // 小 yaw 软限随下 pitch 角度线性变化：0° → 0°，≥45° → ±30°（当前满额软限）
+        const float limit_scale = std::clamp(down_pitch / kDownPitchFullRad, 0.0f, 1.0f);
+        const float soft_limit  = kSmallSoftLimitRad * limit_scale;
+
+        // 目标需求给到小轴；超出当前动态软限的部分推给大轴参考
         const float small_required  = Wrap(body_ref - big_ref_);
-        const float small_allocated = std::clamp(small_required, -kSmallSoftLimitRad, kSmallSoftLimitRad);
+        const float small_allocated = std::clamp(small_required, -soft_limit, soft_limit);
         const float excess          = small_required - small_allocated;
 
         if (excess != 0.0f)
@@ -201,6 +207,7 @@ public:
         float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - prev_target_) / dt : 0.0f;
         raw_target_vel       = std::clamp(raw_target_vel, -4.0f, 4.0f);
         prev_target_         = in.target;
+		
         if (dt > 0.0f)
         {
             const float rc    = 1.0f / (6.283185307179586f * 25.0f);
@@ -208,10 +215,8 @@ public:
             lpf_target_vel_ += alpha * (raw_target_vel - lpf_target_vel_);
         }
 
-        const float ff   = config_.ff_vel * lpf_target_vel_;
-        const float fric = (config_.fric_smooth > 0.0f)
-                         ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth)
-                         : 0.0f;
+        const float ff   =  config_.ff_vel * lpf_target_vel_;
+        const float fric = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
         alg::lqr::Lqr<2, 1>::State state;
         state << error, omega_filt;
