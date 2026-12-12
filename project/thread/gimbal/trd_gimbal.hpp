@@ -28,35 +28,70 @@ constexpr float   kControlDT  = 0.001f;                        // 控制周期 s
 
 using Slot = modules::gimbal::Slot;
 
-// 下 pitch 控制器参数：增益照下位机，限位与零位照本机实测
+// 大 yaw 控制器参数：±40° 软限内不主动动，超限或被拨动时用 LQR + ESO(1 kHz 电机角) 回位（J≈0.063）
+constexpr modules::gimbal::BigYaw::Config kBigYawConfig
+{
+    { "big_yaw", -1.0f, 0.0f, 4.0f },
+    { 2.983245f, 0.703244f },                                   // LQR K=[角度项, 角速度项]（fn=1.10 Hz, zeta=0.81）
+     8.0f,                                                      // eso_bandwidth rad/s（吃掉 0.64 N·m 静摩擦）
+     15.873f,                                                   // eso_b0 = 1 / 0.063
+     0.05f,                                                     // speed_thresh
+     0.2f * kDegToRad,                                          // deadband
+     1.0f,                                                      // freeze_div
+};
+
+// 小 yaw 控制器参数：±40° 内主导快响跟踪世界角（LQR + 温和 ESO 压残差 <0.5°，J≈0.001055）
+constexpr modules::gimbal::SmallYaw::Config kSmallYawConfig
+{
+    { "small_yaw", 1.0f, -1.75f * kDegToRad, 4.0f },
+    { 3.50f, 0.24f },                                           // LQR K=[角度项, 角速度项]（加大阻尼压超调，补偿 IMU 延时）
+     10.0f,                                                     // eso_bandwidth（温和 10 rad/s 吃掉 0.34 N·m 静差）
+     947.867f,                                                  // eso_b0 = 1 / 0.001055
+    -45.0f * kDegToRad,
+     45.0f * kDegToRad,
+     0.05f,                                                     // speed_thresh
+     0.1f  * kDegToRad,                                         // deadband：0.1° 误差死区
+     4.0f,                                                      // freeze_div：停住时降频 4 倍防慢爬
+     0.18f,                                                     // fric_coulomb（c/ws=0.225 < kd=0.24，保证零速正阻尼）
+     0.8f,                                                      // fric_smooth
+};
+
+// 下 pitch 控制器参数：基于辨识模型 (J≈0.114, c≈0.81) 按过阻尼 ζ=1.15, ωn=15 整定
 constexpr modules::gimbal::PitchDown::Config kPitchDownConfig
 {
-    { "down_pitch", -1.0f, -65.40f * kDegToRad, 7.0f },   // motor：方向/零位/力矩上限
-     20.0f,                    // kp
-     5.0f,                     // kd
-     0.0f    * kDegToRad,      // position_min：0°（零位系）
-     80.0f   * kDegToRad,      // position_max：80°（零位系）
-     2.0f,                     // curve_duration：目标平滑时长 s
-     10.0f   * kDegToRad,      // reach_band：到位判据 ±10°（上 pitch 接管门禁）
+    { "down_pitch", -1.0f, -65.40f * kDegToRad, 7.0f },   		// motor：方向/零位/力矩上限
+     26.0f,                    									// kp（J·ωn² ≈ 25.7）
+     25.0f,                    									// ki（消除静摩擦残差，防过冲）
+     6.0f,                     									// kd（加大阻尼，抑制下行越限）
+     1.5f,                     									// i_max：积分上限 N·m（覆盖静摩擦+残余重力）
+     4.0f    * kDegToRad,      									// i_separate：±4° 内才积分，大误差不累积防超调
+    -5.0f    * kDegToRad,      									// position_min：-5°（零位系）
+     60.0f   * kDegToRad,      									// position_max：60°（零位系）
+     2.0f,                     									// curve_duration：目标平滑时长 s
+     10.0f   * kDegToRad,      									// reach_band：到位判据 ±10°（上 pitch 接管门禁）
+     0.839810f,                									// gravity_cos：重力前馈 cos(q) 系数 N·m（阶段 1 辨识）
+     0.051542f,                									// gravity_sin：重力前馈 sin(q) 系数 N·m（阶段 1 辨识）
 };
 
 // 上 pitch 控制器参数：LQR + ESO（增益由 scripts/gimbal_lqr_tune.py 离线整定）
 constexpr modules::gimbal::PitchUp::Config kPitchUpConfig
 {
-    { "up_pitch", 1.0f, 0.0f, 7.0f },   // motor：方向/零位/力矩上限
-    { 14.395659f, 0.814277f },          // LQR K=[角度项, 角速度项]
-     20.0f,                             // ESO 带宽 ωo rad/s
-     287.109f,                          // eso_b0 = 1/J
-    -20.0f * kDegToRad,                 // position_min
-     20.0f * kDegToRad,                 // position_max
-     0.05f,                             // speed_thresh：|ω|<0.05 rad/s 视为停住
-     0.05f * kDegToRad,                 // deadband：0.05° 误差死区
-     1.0f,                              // freeze_div：停住时 ESO 降频倍数（1=不降频）
+    { "up_pitch", 1.0f, 0.0f, 7.0f },   						// motor：方向/零位/力矩上限
+    { 10.5f,      0.36f     },          						// LQR K=[角度项, 角速度项]（ωn≈55 rad/s, ζ≈0.94）
+     15.0f,                             						// ESO 带宽 ωo rad/s
+     287.109f,                          						// eso_b0 = 1/J
+    -20.0f * kDegToRad,                 						// position_min
+     20.0f * kDegToRad,                 						// position_max
+     0.05f,                             						// speed_thresh：|ω|<0.05 rad/s 视为停住
+     0.08f * kDegToRad,                 						// deadband：0.08° 误差死区
+     1.0f,                              						// freeze_div：停住时 ESO 降频倍数（1=不降频）
 };
 
-// 各轴总参数 + 默认目标（yaw 暂未接入）
+// 各轴总参数 + 默认目标
 constexpr modules::gimbal::GimbalManager::Config kGimbalConfig
 {
+    kBigYawConfig,
+    kSmallYawConfig,
     kPitchUpConfig,
     kPitchDownConfig,
 };

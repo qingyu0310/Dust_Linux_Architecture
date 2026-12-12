@@ -81,7 +81,7 @@ public:
 
     void OnReset()
     {
-        eso_.Reset();          // 清 z1..z3：重新使能时不让旧扰动直接打进力矩
+        eso_.Reset();          		// 清 z1..z3：重新使能时不让旧扰动直接打进力矩
         last_torque_      = 0.0f;
         last_error_       = 0.0f;
         last_disturbance_ = 0.0f;

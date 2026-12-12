@@ -18,6 +18,7 @@
 #include <mutex>
 #include "modules/gimbal/pitch_down.hpp"
 #include "modules/gimbal/pitch_up.hpp"
+#include "modules/gimbal/yaw_axis.hpp"
 #include "modules/motor/dm_motor.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include "topic/imu/imu.hpp"
@@ -51,10 +52,14 @@ public:
      */
     struct Config
     {
-        PitchUp::Config   pitch_up {};
+        BigYaw::Config    big_yaw    {};
+        SmallYaw::Config  small_yaw  {};
+        PitchUp::Config   pitch_up   {};
         PitchDown::Config pitch_down {};
-        float target_up   = 0.0f;   // 默认目标 rad
-        float target_down = 0.0f;   // 默认目标 rad
+        float target_big_yaw   = 0.0f;   // 默认目标 rad
+        float target_small_yaw = 0.0f;   // 默认目标 rad
+        float target_up        = 0.0f;   // 默认目标 rad
+        float target_down      = 0.0f;   // 默认目标 rad
     };
 
     /**
@@ -87,6 +92,24 @@ public:
      * @param rad  目标角 rad
      */
     void SetTarget(Slot slot, float rad);
+
+    /**
+     * @brief 设置大 yaw 环内力矩叠加激励（线程安全，辨识用）
+     * @param torque_nm 关节系叠加力矩 N·m
+     */
+    void SetDitherBigYaw(float torque_nm);
+
+    /**
+     * @brief 设置小 yaw 环内力矩叠加激励（线程安全，辨识用）
+     * @param torque_nm 关节系叠加力矩 N·m
+     */
+    void SetDitherSmallYaw(float torque_nm);
+
+    /**
+     * @brief 设置下 pitch 环内力矩叠加激励（线程安全，辨识用）
+     * @param torque_nm 关节系叠加力矩 N·m
+     */
+    void SetDitherDown(float torque_nm);
 
     /**
      * @brief 单拍：门禁 → 健康 → 协调 → 填输出（不发布、不阻塞）
@@ -125,12 +148,12 @@ public:
     static motor::Feedback ToMotor(const topic::ecat_rx_pdo::GimbalFeedback& raw);
 
     /**
-     * @brief 本槽是否已错误锁存（重试前判断用；yaw 槽恒 false）
-     * @param slot 槽位
+     * @brief 是否有任意轴已错误锁存（整台云台锁零力矩、不再重试）
+     * @return true=至少一轴已锁存
      */
-    bool Faulted(uint8_t slot)
+    bool AnyFaulted() const
     {
-        return VisitAxis(slot, [](auto& axis) { return axis.Faulted(); });
+        return big_yaw_.Faulted() || small_yaw_.Faulted() || pitch_up_.Faulted() || pitch_down_.Faulted();
     }
 
 private:
@@ -142,31 +165,45 @@ private:
     template <typename Fn>
     void ForEach(Fn&& fn)
     {
+        fn(big_yaw_);
+        fn(small_yaw_);
         fn(pitch_up_);
         fn(pitch_down_);
     }
 
     /**
-     * @brief 按槽位分发到具体轴（统一返回 bool；yaw 槽暂未接，返回 false）
+     * @brief 按槽位分发到具体轴（统一返回 bool）
      */
     template <typename Fn>
     bool VisitAxis(uint8_t slot, Fn&& fn)
     {
         switch (slot)
         {
+            case static_cast<uint8_t>(Slot::BigYaw):    return fn(big_yaw_);
+            case static_cast<uint8_t>(Slot::SmallYaw):  return fn(small_yaw_);
             case static_cast<uint8_t>(Slot::UpPitch):   return fn(pitch_up_);
             case static_cast<uint8_t>(Slot::DownPitch): return fn(pitch_down_);
             default:                                    return false;
         }
     }
 
+    YawCoop   yaw_coop_   {};   // 大小 yaw 协同分配器（小 yaw 优先）
+    BigYaw    big_yaw_    {};   // 大 yaw
+    SmallYaw  small_yaw_  {};   // 小 yaw
     PitchUp   pitch_up_   {};   // 上 pitch
     PitchDown pitch_down_ {};   // 下 pitch
 
-    std::mutex control_mutex_;          // 保护下面三个 shell 可写量
-    bool       disable_     = false;    // 调试失能
-    float      target_up_   = 0.0f;     // 上 pitch 目标 rad
-    float      target_down_ = 0.0f;     // 下 pitch 目标 rad
+    std::mutex control_mutex_;                // 保护下面五个 shell 可写量
+    bool       disable_           = false;     // 调试失能
+    bool       over_torque_latch_ = false;     // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
+    uint16_t   sat_frames_[kSlotCount] {};     // 各轴连续满幅饱和拍数
+    float      target_big_yaw_    = 0.0f;      // 大 yaw 目标 rad
+    float      target_small_yaw_ = 0.0f;      // 小 yaw 目标 rad
+    float      target_up_        = 0.0f;      // 上 pitch 目标 rad
+    float      target_down_      = 0.0f;      // 下 pitch 目标 rad
+    float      dither_big_yaw_   = 0.0f;      // 大 yaw 环内力矩叠加 N·m
+    float      dither_small_yaw_ = 0.0f;      // 小 yaw 环内力矩叠加 N·m
+    float      dither_down_      = 0.0f;      // 下 pitch 环内力矩叠加 N·m
 };
 
 } // namespace modules::gimbal

@@ -255,6 +255,14 @@ public:
         return config_.name;
     }
 
+    /**
+     * @brief 允许的最大力矩 N·m
+     */
+    float MaxTorque() const
+    {
+        return config_.torque_max;
+    }
+
 protected:
     /**
      * @brief 本电机安装参数（子类取 torque_max / 限位用）

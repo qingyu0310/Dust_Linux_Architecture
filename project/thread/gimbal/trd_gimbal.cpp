@@ -33,21 +33,28 @@ static init::Thread thread_ {};    // 周期线程
 static topic::Subscriber<topic::gimbal::Feedback> feedback_sub_ {topic::gimbal::pub_};   // 云台反馈
 static topic::Subscriber<topic::imu::Attitude>    attitude_sub_ {topic::imu::sub_};      // 姿态解算
 
-constexpr float kPitchUpTargetDeg   = 0.0f;    // 上 pitch 初始目标（度）
-constexpr float kPitchDownTargetDeg = 45.0f;   // 下 pitch 初始目标（度）
+constexpr float kBigYawTargetDeg      = 0.0f;    				// 大 yaw 初始目标（度）
+constexpr float kSmallYawTargetDeg    = 0.0f;    				// 小 yaw 初始目标（度）
+constexpr float kPitchUpTargetDeg     = 0.0f;    				// 上 pitch 初始目标（度）
+constexpr float kPitchDownTargetDeg   = 45.0f;   				// 下 pitch 初始目标（度）
 
-static uint8_t    shell_cmd_       = 0;                     // 1 = 持续给电机发失能命令
-static float      target_down_deg_ = kPitchDownTargetDeg;   // 下 pitch 目标角（度）
-static float      target_up_deg_   = kPitchUpTargetDeg;     // 上 pitch 目标角（度）
+static uint8_t  shell_cmd_            = 0;                     	// 1 = 持续给电机发失能命令
+static float    target_big_yaw_deg_   = kBigYawTargetDeg;      	// 大 yaw 目标角（度）
+static float    target_small_yaw_deg_ = kSmallYawTargetDeg;    	// 小 yaw 目标角（度）
+static float    target_down_deg_      = kPitchDownTargetDeg;   	// 下 pitch 目标角（度）
+static float    target_up_deg_   	  = kPitchUpTargetDeg;     	// 上 pitch 目标角（度）
+static float    dither_big_yaw_       = 0.0f;                  	// 大 yaw 环内力矩叠加 N·m
+static float    dither_small_yaw_     = 0.0f;                  	// 小 yaw 环内力矩叠加 N·m
+static float    dither_down_     	  = 0.0f;                  	// 下 pitch 环内力矩叠加 N·m
 
-static uint8_t    retry_slot_ = 0;                          // 触发 Retry 的槽
+static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
 static std::mutex var_mutex_;
-static bool       have_last_tick_ = false;                  // 是否已有上一拍
-static std::chrono::steady_clock::time_point last_tick_ {}; // 上一拍时刻
+static bool       have_last_tick_ = false;                  	// 是否已有上一拍
+static std::chrono::steady_clock::time_point last_tick_ {}; 	// 上一拍时刻
 
-static topic::gimbal::Feedback feedback_cache_ {};          // 最新一帧云台反馈
-static topic::imu::Attitude    attitude_cache_ {};          // 最新一帧姿态（新鲜度由本线程判断）
+static topic::gimbal::Feedback feedback_cache_ {};          	// 最新一帧云台反馈
+static topic::imu::Attitude    attitude_cache_ {};          	// 最新一帧姿态（新鲜度由本线程判断）
 
 /**
  * @brief 发布四槽力矩 + 统一命令状态
@@ -149,7 +156,7 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
 
     const uint8_t slot = retry_slot_;
 
-    if (!gimbal_.Faulted(slot))
+    if (!gimbal_.AnyFaulted())
     {
         DUST_LOG_INF("gimbal slot%u enabling", static_cast<unsigned>(slot));
 
@@ -177,6 +184,22 @@ static void SetDisable(const debug::VarEntry&, double value, void*)
 }
 
 /**
+ * @brief shell 设置大 yaw 目标角（度 → rad）
+ */
+static void SetTargetBigYaw(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetTarget(Slot::BigYaw, static_cast<float>(value) * kDegToRad);
+}
+
+/**
+ * @brief shell 设置小 yaw 目标角（度 → rad）
+ */
+static void SetTargetSmallYaw(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetTarget(Slot::SmallYaw, static_cast<float>(value) * kDegToRad);
+}
+
+/**
  * @brief shell 设置下 pitch 目标角（度 → 关节角）
  */
 static void SetTargetDown(const debug::VarEntry&, double value, void*)
@@ -193,6 +216,30 @@ static void SetTargetUp(const debug::VarEntry&, double value, void*)
 }
 
 /**
+ * @brief shell 设置大 yaw 环内力矩叠加激励（N·m）
+ */
+static void SetDitherBigYaw(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetDitherBigYaw(static_cast<float>(value));
+}
+
+/**
+ * @brief shell 设置小 yaw 环内力矩叠加激励（N·m）
+ */
+static void SetDitherSmallYaw(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetDitherSmallYaw(static_cast<float>(value));
+}
+
+/**
+ * @brief shell 设置下 pitch 环内力矩叠加激励（N·m）
+ */
+static void SetDitherDown(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetDitherDown(static_cast<float>(value));
+}
+
+/**
  * @brief 初始化：各轴参数 + 初始目标（不使能）
  */
 bool thread_init()
@@ -202,6 +249,8 @@ bool thread_init()
         return false;
     }
 
+    gimbal_.SetTarget(Slot::BigYaw, kBigYawTargetDeg * kDegToRad);
+    gimbal_.SetTarget(Slot::SmallYaw, kSmallYawTargetDeg * kDegToRad);
     gimbal_.SetTarget(Slot::UpPitch, kPitchUpTargetDeg * kDegToRad);
     gimbal_.SetTarget(Slot::DownPitch, kPitchDownTargetDeg * kDegToRad);
 
@@ -213,8 +262,7 @@ bool thread_init()
  */
 bool thread_start()
 {
-    thread_.Start(Task, DUST_MSEC(1), nullptr, "gimbal",
-                  ThreadFaultConfig{OnRetry, nullptr, ThreadFaultPolicy::Isolate, false});
+    thread_.Start(Task, DUST_MSEC(1), nullptr, "gimbal", ThreadFaultConfig{OnRetry, nullptr, ThreadFaultPolicy::Isolate, false});
 
     return true;
 }
@@ -238,8 +286,13 @@ void thread_join()
 REGISTER_INIT(thread_init, LateInit, Mid, ContinueOnFail, nullptr, "gimbal_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_start");
 
-REGISTER_SHELL_VAR_NOTIFY("gimbal_cmd_",        shell_cmd_,       var_mutex_, SetDisable,    nullptr);
-REGISTER_SHELL_VAR_NOTIFY("gimbal_target_down", target_down_deg_, var_mutex_, SetTargetDown, nullptr);
-REGISTER_SHELL_VAR_NOTIFY("gimbal_target_up",   target_up_deg_,   var_mutex_, SetTargetUp,   nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_cmd_",             shell_cmd_,            var_mutex_, SetDisable,        nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_target_big_yaw",   target_big_yaw_deg_,   var_mutex_, SetTargetBigYaw,   nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_target_small_yaw", target_small_yaw_deg_, var_mutex_, SetTargetSmallYaw, nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_target_down",      target_down_deg_,      var_mutex_, SetTargetDown,     nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_target_up",        target_up_deg_,        var_mutex_, SetTargetUp,       nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_big_yaw",   dither_big_yaw_,       var_mutex_, SetDitherBigYaw,   nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_small_yaw", dither_small_yaw_,     var_mutex_, SetDitherSmallYaw, nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_down",      dither_down_,          var_mutex_, SetDitherDown,     nullptr);
 
 } // namespace thread::gimbal
