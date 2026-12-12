@@ -27,13 +27,14 @@ static void CmdStatus(uint8_t* args)
 }
 
 /**
- * @brief ipc kick：强制踢出当前外部接管者
- * @param args 未使用
+ * @brief ipc kick [slot|all]：强制踢出外部接管者
+ * @param args 可选槽位或 all
  */
 static void CmdKick(uint8_t* args)
 {
-    (void)args;
-    ipcproto::Kick();
+    const char* target = nullptr;
+    (void)NextToken(args, target);
+    ipcproto::Kick(target);
 }
 
 /**
@@ -43,7 +44,7 @@ static void CmdKick(uint8_t* args)
 static void CmdUsage(uint8_t* args)
 {
     (void)args;
-    Log::SendCommandLine("ipc status|kick");
+    Log::SendCommandLine("ipc status|kick [slot|all]");
 }
 
 /**

@@ -32,7 +32,7 @@ static init::Thread thread_{};
 
 static constexpr const char* kSocketPath = "/tmp/dust.sock";   // 外部进程接管注入的套接字
 
-static Shell       socket_shell_ {};                           // 外部输入侧独立行缓冲（与终端互不污染）
+static Shell       socket_shells_[IpcShell::kMaxClients] {};   // 外部各槽独立行缓冲（与终端互不污染）
 
 /**
  * @brief 调试台拍与拍之间要保留的状态
@@ -337,21 +337,20 @@ static init::Thread::TaskResult Task(void* context)
 {
     auto& state = *static_cast<InputState*>(context);
 
-    pollfd descriptors[4] = {
-        {STDIN_FILENO,  POLLIN, 0},
-        {Log::WakeFd(), POLLIN, 0},
-        {-1,            POLLIN, 0},
-        {-1,            POLLIN, 0}
-    };
-
-    descriptors[2].fd = IpcShell::ListenFd();
-    descriptors[3].fd = IpcShell::ClientFd();
+    pollfd descriptors[3 + IpcShell::kMaxClients] {};
+    descriptors[0] = {STDIN_FILENO,         POLLIN, 0};
+    descriptors[1] = {Log::WakeFd(),        POLLIN, 0};
+    descriptors[2] = {IpcShell::ListenFd(), POLLIN, 0};
+    for (size_t s = 0; s < IpcShell::kMaxClients; ++s)
+    {
+        descriptors[3 + s] = {IpcShell::ClientFd(s), POLLIN, 0};
+    }
 
     if (!state.input_open) {
         descriptors[0].fd = -1;   // 负描述符被 poll 忽略：只驱动发送泵
     }
 
-    const int ready = ::poll(descriptors, 4, -1);
+    const int ready = ::poll(descriptors, 3 + IpcShell::kMaxClients, -1);
     if (ready < 0)
     {
         if (errno == EINTR)
@@ -393,26 +392,37 @@ static init::Thread::TaskResult Task(void* context)
 
     if (descriptors[2].revents & POLLIN)
     {
-        const bool was_idle = (IpcShell::ClientFd() < 0);
-        IpcShell::AcceptReady();
-        if (was_idle && IpcShell::ClientFd() >= 0)
+        bool was_idle[IpcShell::kMaxClients] {};
+        for (size_t s = 0; s < IpcShell::kMaxClients; ++s)
         {
-            socket_shell_.DiscardLine();   // 新独占客户端连入时清掉残留半行
+            was_idle[s] = (IpcShell::ClientFd(s) < 0);
+        }
+        IpcShell::AcceptReady();
+        for (size_t s = 0; s < IpcShell::kMaxClients; ++s)
+        {
+            if (was_idle[s] && IpcShell::ClientFd(s) >= 0)
+            {
+                socket_shells_[s].DiscardLine();   // 新连入槽位清掉残留半行
+            }
         }
     }
-    if (descriptors[3].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))
+    for (size_t s = 0; s < IpcShell::kMaxClients; ++s)
     {
-        char buffer[256];
-        const auto size = IpcShell::ReadReady(buffer, sizeof(buffer));
-        if (size > 0)
+        if (descriptors[3 + s].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))
         {
-            Log::SetCommandMirror(IpcShell::SendReply);
-            socket_shell_.ProcessInput(buffer, size, ShellStopping, ServiceCommands);
-            Log::SetCommandMirror(nullptr);
-        }
-        if (IpcShell::ClientFd() < 0)
-        {
-            socket_shell_.DiscardLine();
+            char buffer[256];
+            const auto size = IpcShell::ReadReady(s, buffer, sizeof(buffer));
+            if (size > 0)
+            {
+                IpcShell::SetActiveSlot(s);
+                Log::SetCommandMirror(IpcShell::SendReply);
+                socket_shells_[s].ProcessInput(buffer, size, ShellStopping, ServiceCommands);
+                Log::SetCommandMirror(nullptr);
+            }
+            if (IpcShell::ClientFd(s) < 0)
+            {
+                socket_shells_[s].DiscardLine();
+            }
         }
     }
 
@@ -437,9 +447,12 @@ static bool thread_init()
         return false;
     }
 
-    socket_shell_.SetRedraw(false);                // 外部输入命令行不在用户终端上重绘
-    socket_shell_.SetLineGate(IpcShell::HandleLine);
-    IpcShell::Init(kSocketPath);                   // 起不来只告警：终端输入源照常工作
+    for (size_t s = 0; s < IpcShell::kMaxClients; ++s)
+    {
+        socket_shells_[s].SetRedraw(false);                // 外部输入命令行不在用户终端上重绘
+        socket_shells_[s].SetLineGate(IpcShell::HandleLine);
+    }
+    IpcShell::Init(kSocketPath);                           // 起不来只告警：终端输入源照常工作
 
     return true;
 }

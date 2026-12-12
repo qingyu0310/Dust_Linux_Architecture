@@ -116,12 +116,22 @@ def run_bench(sock_path: str, count: int) -> int:
         if not ok_grant:
             return 1
 
-        # 第二个进程试图抢占
+        # 并发 3 路接管 + 第 4 路满员拒绝测试
         c2 = IpcClient(sock_path, timeout=0.5)
-        busy_resp = c2.recv_line(timeout=0.5)
+        c2.send_line("req ipc_bench_2")
+        g2 = c2.recv_line(timeout=0.5)
+
+        c3 = IpcClient(sock_path, timeout=0.5)
+        c3.send_line("req ipc_bench_3")
+        g3 = c3.recv_line(timeout=0.5)
+
+        c4 = IpcClient(sock_path, timeout=0.5)
+        busy_resp = c4.recv_line(timeout=0.5)
+        c4.close()
         c2.close()
-        ok_busy = busy_resp is not None and "busy" in busy_resp
-        print(f"[3/5] 并发防抢占测试 : {'PASS' if ok_busy else 'FAIL'} -> {busy_resp!r}")
+        c3.close()
+        ok_busy = (g2 == "OK granted") and (g3 == "OK granted") and (busy_resp is not None and "busy" in busy_resp)
+        print(f"[3/5] 3路并发+满员拒绝: {'PASS' if ok_busy else 'FAIL'} -> 2={g2!r}, 3={g3!r}, 4={busy_resp!r}")
 
         # 2. 延时基准：ping / var get / var set
         print(f"\n[4/5] 下发 → 执行 → 回执端到端延时测试:")

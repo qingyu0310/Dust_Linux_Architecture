@@ -320,10 +320,9 @@ void PrintLogList()
     {
         LogRecord record;
         record.channel = LogChannel::Command;
-        std::snprintf(record.text.data(), record.text.size(), "%-15s %-5s x%u",
-                      entry->name.c_str(),
-                      entry == dbg_.Active() ? "[ON]" : "[off]",
-                      static_cast<unsigned>(entry->divisor.load()));
+        std::snprintf(record.text.data(), record.text.size(), "%-15s %-5s x%u", entry->name.c_str(), 
+						entry == dbg_.Active() ? "[ON]" : "[off]", static_cast<unsigned>(entry->divisor.load()));
+
         if (command_mirror_ != nullptr)
         {
             command_mirror_(record.text.data());

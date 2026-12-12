@@ -1,8 +1,8 @@
 /**
  * @file ipc_proto.cpp
  * @author qingyu
- * @brief [① 准入协议层] IPC 外部命令查表匹配与独占仲裁实现
- * @version 0.1
+ * @brief [① 准入协议层] IPC 外部命令查表匹配与多槽位准入仲裁实现
+ * @version 0.2
  * @date 2026-12-12
  *
  * @copyright Copyright (c) 2026
@@ -19,61 +19,64 @@
 namespace debug::ipcproto
 {
 
-static constexpr size_t kOwnerMaxLen = 32;   // 接管方名称上限（含结束符）
+static constexpr size_t kMaxClients  = ipctransport::kMaxClients;   // 并发接管槽位数
+static constexpr size_t kOwnerMaxLen = 32;                          // 接管方名称上限（含结束符）
 
-static State state_ = State::Locked;         // 当前授权状态（默认锁定）
-static char  owner_[kOwnerMaxLen] {};        // 当前已授权接管方名称
-static char  busy_msg_[64] = "ERR: busy";    // 占用拒绝提示缓存
+static State  states_[kMaxClients] {};                              // 各槽位授权状态（默认 Locked）
+static char   owners_[kMaxClients][kOwnerMaxLen] {};                // 各槽位接管方名称
+static size_t active_slot_ = 0;                                     // 当前正在处理命令的槽位
+static char   busy_msg_[64] = "ERR: busy (max 3 clients)";          // 满员拒绝提示
 
 /**
- * @brief 清空会话授权状态（必要时打印释放日志）
+ * @brief 清空指定槽位授权状态（必要时打印释放日志）
+ * @param slot        客户端槽位
  * @param log_release true=若当前处于 Granted 则记录释放日志
  */
-static void ClearSession(bool log_release)
+static void ClearSlot(size_t slot, bool log_release)
 {
-    if (state_ == State::Granted && log_release)
+    if (slot >= kMaxClients)
     {
-        DUST_LOG_INF("ipc: released by '%s'", owner_[0] != '\0' ? owner_ : "unknown");
+        return;
     }
 
-    state_    = State::Locked;
-    owner_[0] = '\0';
-    std::snprintf(busy_msg_, sizeof(busy_msg_), "ERR: busy");
+    if (states_[slot] == State::Granted && log_release)
+    {
+        DUST_LOG_INF("ipc: released by '%s' (slot=%u)",
+                     owners_[slot][0] != '\0' ? owners_[slot] : "unknown",
+                     static_cast<unsigned>(slot));
+    }
+
+    states_[slot]    = State::Locked;
+    owners_[slot][0] = '\0';
 }
 
 /**
- * @brief req <name>：外部请求注入权限，空闲即自动允许
+ * @brief req <name>：外部请求注入权限，当前槽位空闲即自动允许
  * @param args 剩余参数（"<name>"）
  */
 static void CmdReq(uint8_t* args)
 {
+    const size_t slot = active_slot_;
+    if (slot >= kMaxClients)
+    {
+        return;
+    }
+
     const char* name = nullptr;
     (void)NextToken(args, name);
 
     if (name == nullptr || name[0] == '\0')
     {
-        ipctransport::WriteLine("ERR: usage: req <name>");
+        ipctransport::WriteLine(slot, "ERR: usage: req <name>");
         return;
     }
 
-    if (state_ == State::Granted)
-    {
-        if (std::strcmp(owner_, name) == 0)
-        {
-            ipctransport::WriteLine("OK granted");
-            return;
-        }
-        ipctransport::WriteLine(busy_msg_);
-        return;
-    }
+    std::strncpy(owners_[slot], name, sizeof(owners_[slot]) - 1);
+    owners_[slot][sizeof(owners_[slot]) - 1] = '\0';
+    states_[slot] = State::Granted;
 
-    std::strncpy(owner_, name, sizeof(owner_) - 1);
-    owner_[sizeof(owner_) - 1] = '\0';
-    state_ = State::Granted;
-    std::snprintf(busy_msg_, sizeof(busy_msg_), "ERR: busy, owned by %s", owner_);
-
-    DUST_LOG_INF("ipc: granted to '%s'", owner_);
-    ipctransport::WriteLine("OK granted");
+    DUST_LOG_INF("ipc: granted to '%s' (slot=%u)", owners_[slot], static_cast<unsigned>(slot));
+    ipctransport::WriteLine(slot, "OK granted");
 }
 
 /**
@@ -83,7 +86,7 @@ static void CmdReq(uint8_t* args)
 static void CmdPing(uint8_t* args)
 {
     (void)args;
-    ipctransport::WriteLine("pong");
+    ipctransport::WriteLine(active_slot_, "pong");
 }
 
 /**
@@ -93,17 +96,48 @@ static void CmdPing(uint8_t* args)
 static void CmdBye(uint8_t* args)
 {
     (void)args;
-    ClearSession(true);
-    ipctransport::WriteLine("OK bye");
-    ipctransport::CloseClient();
+    const size_t slot = active_slot_;
+    ClearSlot(slot, true);
+    ipctransport::WriteLine(slot, "OK bye");
+    ipctransport::CloseClient(slot);
 }
 
 /**
- * @brief 重置会话授权状态
+ * @brief 重置全部槽位授权状态
  */
-void Reset()
+void ResetAll()
 {
-    ClearSession(true);
+    for (size_t i = 0; i < kMaxClients; ++i)
+    {
+        ClearSlot(i, true);
+    }
+}
+
+/**
+ * @brief 重置指定槽位授权状态
+ * @param slot 客户端槽位
+ */
+void ResetSlot(size_t slot)
+{
+    ClearSlot(slot, true);
+}
+
+/**
+ * @brief 设置当前正在处理输入的槽位
+ * @param slot 客户端槽位
+ */
+void SetActiveSlot(size_t slot)
+{
+    active_slot_ = slot;
+}
+
+/**
+ * @brief 获取当前正在处理输入的槽位
+ * @return 槽位下标
+ */
+size_t ActiveSlot()
+{
+    return active_slot_;
 }
 
 /**
@@ -113,7 +147,7 @@ void Reset()
  */
 bool HandleLine(uint8_t* line)
 {
-    if (line == nullptr)
+    if (line == nullptr || active_slot_ >= kMaxClients)
     {
         return true;
     }
@@ -141,9 +175,9 @@ bool HandleLine(uint8_t* line)
         }
     }
 
-    if (state_ != State::Granted)
+    if (states_[active_slot_] != State::Granted)
     {
-        ipctransport::WriteLine("ERR: permission denied, send: req <name>");
+        ipctransport::WriteLine(active_slot_, "ERR: permission denied, send: req <name>");
         return true;
     }
 
@@ -155,25 +189,27 @@ bool HandleLine(uint8_t* line)
 }
 
 /**
- * @brief 查询当前是否已允许注入
+ * @brief 查询指定槽位是否已允许注入
+ * @param slot 客户端槽位
  * @return true=已授权
  */
-bool IsGranted()
+bool IsGranted(size_t slot)
 {
-    return state_ == State::Granted;
+    return (slot < kMaxClients) && (states_[slot] == State::Granted);
 }
 
 /**
- * @brief 获取当前接管方名称
+ * @brief 获取指定槽位接管方名称
+ * @param slot 客户端槽位
  * @return 接管方名称（未授权时为空串）
  */
-const char* Owner()
+const char* Owner(size_t slot)
 {
-    return owner_;
+    return (slot < kMaxClients) ? owners_[slot] : "";
 }
 
 /**
- * @brief 获取占用拒绝提示文本
+ * @brief 获取满员拒绝提示文本
  * @return 拒绝提示字符串
  */
 const char* BusyMessage()
@@ -182,41 +218,82 @@ const char* BusyMessage()
 }
 
 /**
- * @brief 本机终端强制踢出外部接管者并收回权限
+ * @brief 踢出单个槽位
+ * @param slot 客户端槽位
  */
-void Kick()
+static void KickOne(size_t slot)
 {
-    if (ipctransport::ClientFd() < 0 && state_ != State::Granted)
-    {
-        Log::SendCommandLine("ipc: no active client");
-        return;
-    }
-
-    ipctransport::WriteLine("ERR: kicked by shell");
-    ClearSession(true);
-    ipctransport::CloseClient();
-    Log::SendCommandLine("ipc: kicked");
+    ipctransport::WriteLine(slot, "ERR: kicked by shell");
+    ClearSlot(slot, true);
+    ipctransport::CloseClient(slot);
 }
 
 /**
- * @brief 打印当前 IPC 接管状态
+ * @brief 本机终端强制踢出外部接管者并收回权限
+ * @param target 空串/"all" 踢出全部；"0".."2" 踢出指定槽
+ */
+void Kick(const char* target)
+{
+    if (target == nullptr || target[0] == '\0' || std::strcmp(target, "all") == 0)
+    {
+        size_t kicked = 0;
+        for (size_t i = 0; i < kMaxClients; ++i)
+        {
+            if (ipctransport::ClientFd(i) >= 0 || states_[i] == State::Granted)
+            {
+                KickOne(i);
+                ++kicked;
+            }
+        }
+        Log::SendCommandLine(kicked > 0 ? "ipc: kicked all" : "ipc: no active client");
+        return;
+    }
+
+    if (target[0] >= '0' && target[0] < static_cast<char>('0' + kMaxClients) && target[1] == '\0')
+    {
+        const size_t slot = static_cast<size_t>(target[0] - '0');
+        if (ipctransport::ClientFd(slot) >= 0 || states_[slot] == State::Granted)
+        {
+            KickOne(slot);
+            Log::SendCommandLine("ipc: kicked");
+        }
+        else
+        {
+            Log::SendCommandLine("ipc: slot idle");
+        }
+        return;
+    }
+
+    Log::SendCommandLine("usage: ipc kick [slot|all]");
+}
+
+/**
+ * @brief 打印全部槽位接管状态
  */
 void PrintStatus()
 {
     char msg[96];
-    if (state_ == State::Granted)
-    {
-        std::snprintf(msg, sizeof(msg), "ipc: granted owner=%s fd=%d", owner_, ipctransport::ClientFd());
-    }
-    else if (ipctransport::ClientFd() >= 0)
-    {
-        std::snprintf(msg, sizeof(msg), "ipc: locked (connected, waiting req) fd=%d", ipctransport::ClientFd());
-    }
-    else
-    {
-        std::snprintf(msg, sizeof(msg), "ipc: idle listen_fd=%d", ipctransport::ListenFd());
-    }
+    std::snprintf(msg, sizeof(msg), "ipc: listen_fd=%d max=%u",
+                  ipctransport::ListenFd(), static_cast<unsigned>(kMaxClients));
     Log::SendCommandLine(msg);
+
+    for (size_t i = 0; i < kMaxClients; ++i)
+    {
+        const int fd = ipctransport::ClientFd(i);
+        if (states_[i] == State::Granted)
+        {
+            std::snprintf(msg, sizeof(msg), "  slot%u: granted owner=%s fd=%d", static_cast<unsigned>(i), owners_[i], fd);
+        }
+        else if (fd >= 0)
+        {
+            std::snprintf(msg, sizeof(msg), "  slot%u: locked (waiting req) fd=%d", static_cast<unsigned>(i), fd);
+        }
+        else
+        {
+            std::snprintf(msg, sizeof(msg), "  slot%u: idle", static_cast<unsigned>(i));
+        }
+        Log::SendCommandLine(msg);
+    }
 }
 
 } // namespace debug::ipcproto

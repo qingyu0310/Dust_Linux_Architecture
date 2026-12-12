@@ -1,8 +1,8 @@
 /**
  * @file ipc_transport.cpp
  * @author qingyu
- * @brief [传输层] IPC 套接字传输实现 — AF_UNIX 单客户端独占、非阻塞收发
- * @version 0.1
+ * @brief [传输层] IPC 套接字传输实现 — AF_UNIX 最多 3 路并发、满员拒绝与非阻塞收发
+ * @version 0.2
  * @date 2026-12-12
  *
  * @copyright Copyright (c) 2026
@@ -22,9 +22,9 @@
 namespace debug::ipctransport
 {
 
-static int  listen_fd_ = -1;    // 监听描述符（-1=未启用）
-static int  client_fd_ = -1;    // 当前独占客户端描述符（-1=无连接）
-static char path_[108] {};      // 套接字路径（sun_path 上限）
+static int  listen_fd_ = -1;                           // 监听描述符（-1=未启用）
+static int  client_fds_[kMaxClients] = {-1, -1, -1};   // 多客户端描述符槽位
+static char path_[108] {};                             // 套接字路径（sun_path 上限）
 
 /**
  * @brief 建监听套接字：清残留 → 绑定 → 置 0600 → 修复属主 → 监听
@@ -86,29 +86,33 @@ bool Init(const char* path)
 
     listen_fd_ = fd;
     std::strncpy(path_, path, sizeof(path_) - 1);
-    DUST_LOG_INF("ipc: listening on %s", path_);
+    DUST_LOG_INF("ipc: listening on %s (max=%u)", path_, static_cast<unsigned>(kMaxClients));
 
     return true;
 }
 
 /**
- * @brief 主动关闭当前客户端连接
+ * @brief 主动关闭指定槽位客户端连接
+ * @param slot 客户端槽位
  */
-void CloseClient()
+void CloseClient(size_t slot)
 {
-    if (client_fd_ >= 0)
+    if (slot < kMaxClients && client_fds_[slot] >= 0)
     {
-        ::close(client_fd_);
-        client_fd_ = -1;
+        ::close(client_fds_[slot]);
+        client_fds_[slot] = -1;
     }
 }
 
 /**
- * @brief 关连接、关监听并删除套接字文件
+ * @brief 关全部连接、关监听并删除套接字文件
  */
 void Close()
 {
-    CloseClient();
+    for (size_t i = 0; i < kMaxClients; ++i)
+    {
+        CloseClient(i);
+    }
 
     if (listen_fd_ >= 0)
     {
@@ -133,17 +137,18 @@ int ListenFd()
 }
 
 /**
- * @brief 获取当前客户端描述符
- * @return fd，无连接返回 -1
+ * @brief 获取指定槽位客户端描述符
+ * @param slot 客户端槽位
+ * @return fd，空闲返回 -1
  */
-int ClientFd()
+int ClientFd(size_t slot)
 {
-    return client_fd_;
+    return (slot < kMaxClients) ? client_fds_[slot] : -1;
 }
 
 /**
- * @brief 监听口就绪：空闲时接受连接；已被占用时回发拒绝提示并关闭新连接
- * @param busy_msg 占用提示文本
+ * @brief 监听口就绪：有空槽则接入；满员时回发拒绝提示并关闭新连接
+ * @param busy_msg 满员提示文本
  */
 void AcceptReady(const char* busy_msg)
 {
@@ -167,8 +172,18 @@ void AcceptReady(const char* busy_msg)
         }
         ::fcntl(fd, F_SETFD, FD_CLOEXEC);
 
-        // 单口独占：已有客户端时拒绝新连接，不再默默顶掉原接管者
-        if (client_fd_ >= 0)
+        size_t free_slot = kMaxClients;
+        for (size_t i = 0; i < kMaxClients; ++i)
+        {
+            if (client_fds_[i] < 0)
+            {
+                free_slot = i;
+                break;
+            }
+        }
+
+        // 槽位满员时拒绝新连接，绝不顶掉已接管的客户端
+        if (free_slot >= kMaxClients)
         {
             if (busy_msg != nullptr && busy_msg[0] != '\0')
             {
@@ -179,24 +194,25 @@ void AcceptReady(const char* busy_msg)
             continue;
         }
 
-        client_fd_ = fd;
+        client_fds_[free_slot] = fd;
     }
 }
 
 /**
- * @brief 客户端口就绪：非阻塞读取字节，断线或出错时自动关闭客户端
+ * @brief 指定槽位客户端口就绪：非阻塞读取字节，断线或出错时自动关闭该槽位
+ * @param slot   客户端槽位
  * @param buffer 接收缓冲
  * @param size   缓冲大小
  * @return 实际读取字节数
  */
-size_t ReadReady(char* buffer, size_t size)
+size_t ReadReady(size_t slot, char* buffer, size_t size)
 {
-    if (client_fd_ < 0 || buffer == nullptr || size == 0)
+    if (slot >= kMaxClients || client_fds_[slot] < 0 || buffer == nullptr || size == 0)
     {
         return 0;
     }
 
-    const ssize_t got = ::recv(client_fd_, buffer, size, 0);
+    const ssize_t got = ::recv(client_fds_[slot], buffer, size, 0);
     if (got > 0)
     {
         return static_cast<size_t>(got);
@@ -207,18 +223,19 @@ size_t ReadReady(char* buffer, size_t size)
         return 0;
     }
 
-    CloseClient();
+    CloseClient(slot);
     return 0;
 }
 
 /**
- * @brief 非阻塞向当前客户端写入字节（写满即止，不阻塞 shell 线程）
+ * @brief 非阻塞向指定槽位写入字节（写满即止，不阻塞 shell 线程）
+ * @param slot 客户端槽位
  * @param data 数据指针
  * @param size 字节数
  */
-void Write(const char* data, size_t size)
+void Write(size_t slot, const char* data, size_t size)
 {
-    if (client_fd_ < 0 || data == nullptr || size == 0)
+    if (slot >= kMaxClients || client_fds_[slot] < 0 || data == nullptr || size == 0)
     {
         return;
     }
@@ -226,7 +243,7 @@ void Write(const char* data, size_t size)
     size_t sent = 0;
     while (sent < size)
     {
-        const ssize_t n = ::send(client_fd_, data + sent, size - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+        const ssize_t n = ::send(client_fds_[slot], data + sent, size - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n > 0)
         {
             sent += static_cast<size_t>(n);
@@ -236,24 +253,24 @@ void Write(const char* data, size_t size)
         {
             continue;
         }
-        // EAGAIN/EWOULDBLOCK 或对端断开：绝不阻塞 shell 线程
         break;
     }
 }
 
 /**
- * @brief 非阻塞向当前客户端写入一行（自动追加 '\n'）
+ * @brief 非阻塞向指定槽位写入一行（自动追加 '\n'）
+ * @param slot 客户端槽位
  * @param line 行内容（不含换行）
  */
-void WriteLine(const char* line)
+void WriteLine(size_t slot, const char* line)
 {
-    if (client_fd_ < 0 || line == nullptr)
+    if (slot >= kMaxClients || client_fds_[slot] < 0 || line == nullptr)
     {
         return;
     }
 
-    Write(line, std::strlen(line));
-    Write("\n", 1);
+    Write(slot, line, std::strlen(line));
+    Write(slot, "\n", 1);
 }
 
 } // namespace debug::ipctransport
