@@ -257,8 +257,20 @@ void DebugV(LogEntry* e, const char* fmt, va_list ap)
  *
  * @param text 响应文本，nullptr 按空文本处理
  */
+static CommandMirror command_mirror_ = nullptr;   // 命令回执镜像回调（仅 shell 线程内设置/清空）
+
+void SetCommandMirror(CommandMirror mirror)
+{
+    command_mirror_ = mirror;
+}
+
 void CommandLine(const char* text)
 {
+    if (command_mirror_ != nullptr)
+    {
+        command_mirror_(text == nullptr ? "" : text);
+    }
+
     std::lock_guard<std::mutex> lock(mutex_);
     LogRecord record;
     record.channel = LogChannel::Command;
@@ -312,6 +324,10 @@ void PrintLogList()
                       entry->name.c_str(),
                       entry == dbg_.Active() ? "[ON]" : "[off]",
                       static_cast<unsigned>(entry->divisor.load()));
+        if (command_mirror_ != nullptr)
+        {
+            command_mirror_(record.text.data());
+        }
         Submit(record);
     }
 }

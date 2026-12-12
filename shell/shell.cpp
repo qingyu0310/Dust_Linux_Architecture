@@ -11,7 +11,7 @@
 
 #include "shell.hpp"
 #include "shell_cmd.hpp"
-#include "socket_input.hpp"
+#include "ipc_shell.hpp"
 #include "token.hpp"
 #include "var.hpp"
 #include "log.hpp"
@@ -30,14 +30,9 @@ namespace debug
 static Shell shell_{};
 static init::Thread thread_{};
 
-#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
+static constexpr const char* kSocketPath = "/tmp/dust.sock";   // 外部进程接管注入的套接字
 
-static constexpr const char* kSocketPath = "/tmp/dust.sock";   // 外部脚本注入命令行的套接字
-
-static SocketInput socket_input_ {};                           // 套接字输入源
-static Shell       socket_shell_ {};                           // 套接字侧独立行缓冲（与终端互不污染）
-
-#endif
+static Shell       socket_shell_ {};                           // 外部输入侧独立行缓冲（与终端互不污染）
 
 /**
  * @brief 调试台拍与拍之间要保留的状态
@@ -256,7 +251,11 @@ bool Shell::ProcessChar(char ch)
         if (!discard_line_ && !line_.empty())
         {
             PushHistory(line_); // 必须在 ProcessLine 之前：它会原地把行切成 token
-            ProcessLine(reinterpret_cast<uint8_t*>(line_.data()));
+            uint8_t* raw_line = reinterpret_cast<uint8_t*>(line_.data());
+            if (line_gate_ == nullptr || !line_gate_(raw_line))
+            {
+                ProcessLine(raw_line);
+            }
         }
         line_.clear();
         cursor_ = 0;
@@ -345,10 +344,8 @@ static init::Thread::TaskResult Task(void* context)
         {-1,            POLLIN, 0}
     };
 
-#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
-    descriptors[2].fd = socket_input_.ListenFd();
-    descriptors[3].fd = socket_input_.ClientFd();
-#endif
+    descriptors[2].fd = IpcShell::ListenFd();
+    descriptors[3].fd = IpcShell::ClientFd();
 
     if (!state.input_open) {
         descriptors[0].fd = -1;   // 负描述符被 poll 忽略：只驱动发送泵
@@ -394,22 +391,30 @@ static init::Thread::TaskResult Task(void* context)
         state.input_open = false;
     }
 
-#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
     if (descriptors[2].revents & POLLIN)
     {
-        socket_shell_.DiscardLine();   // 换客户端时丢掉上一个的半行
-        socket_input_.AcceptReady();
+        const bool was_idle = (IpcShell::ClientFd() < 0);
+        IpcShell::AcceptReady();
+        if (was_idle && IpcShell::ClientFd() >= 0)
+        {
+            socket_shell_.DiscardLine();   // 新独占客户端连入时清掉残留半行
+        }
     }
     if (descriptors[3].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))
     {
         char buffer[256];
-        const auto size = socket_input_.ReadReady(buffer, sizeof(buffer));
+        const auto size = IpcShell::ReadReady(buffer, sizeof(buffer));
         if (size > 0)
         {
+            Log::SetCommandMirror(IpcShell::SendReply);
             socket_shell_.ProcessInput(buffer, size, ShellStopping, ServiceCommands);
+            Log::SetCommandMirror(nullptr);
+        }
+        if (IpcShell::ClientFd() < 0)
+        {
+            socket_shell_.DiscardLine();
         }
     }
-#endif
 
     Log::ConsumeWake(); // 先清计数再发送：发送期间入队的帧会重新置位，poll 立刻返回
 
@@ -432,10 +437,9 @@ static bool thread_init()
         return false;
     }
 
-#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
-    socket_shell_.SetRedraw(false);   // 套接字来的命令行不在用户终端上重绘
-    socket_input_.Init(kSocketPath);  // 起不来只告警：终端输入源照常工作
-#endif
+    socket_shell_.SetRedraw(false);                // 外部输入命令行不在用户终端上重绘
+    socket_shell_.SetLineGate(IpcShell::HandleLine);
+    IpcShell::Init(kSocketPath);                   // 起不来只告警：终端输入源照常工作
 
     return true;
 }
@@ -476,9 +480,7 @@ static void thread_join()
 {
     thread_.Join();
 
-#if defined(CONFIG_DUST_CMD_SHELL_SOCKET)
-    socket_input_.Close();   // 关连接、删套接字文件
-#endif
+    IpcShell::Close();   // 关连接、清权限、删套接字文件
 
     Log::EndInput();
     Log::Flush();

@@ -21,14 +21,30 @@ import time
 SOCKET_PATH = "/tmp/dust.sock"
 
 
-def send_lines(lines, path, wait):
+def send_lines(lines, path, wait, name="dust_ctl"):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2.0)
             sock.connect(path)
+            sock.sendall(f"req {name}\n".encode())
+            ack = sock.recv(1024).decode(errors="replace").strip()
+            if not ack.startswith("OK"):
+                print(f"接管请求被拒绝：{ack}", file=sys.stderr)
+                return 1
             for line in lines:
                 sock.sendall((line + "\n").encode())
                 if wait > 0.0:
                     time.sleep(wait)
+            sock.sendall(b"bye\n")
+            sock.shutdown(socket.SHUT_WR)
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                text = chunk.decode(errors="replace")
+                for resp in text.splitlines():
+                    if resp and resp != "OK bye":
+                        print(resp)
     except OSError as error:
         print(f"连接 {path} 失败：{error}", file=sys.stderr)
         print("确认 dust_app 在跑、且构建时开了 CONFIG_DUST_CMD_SHELL_SOCKET", file=sys.stderr)

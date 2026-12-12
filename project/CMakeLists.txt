@@ -20,7 +20,8 @@ if(CONFIG_DUST_CMD_SHELL)
     target_sources(dust_app PRIVATE
         ${PROJECT_SOURCE_DIR}/shell/shell.cpp
         ${PROJECT_SOURCE_DIR}/shell/boot/boot_cmd.cpp
-        ${PROJECT_SOURCE_DIR}/shell/thread/thread_cmd.cpp)
+        ${PROJECT_SOURCE_DIR}/shell/thread/thread_cmd.cpp
+        ${PROJECT_SOURCE_DIR}/shell/ipc/cmd/ipc_cmd.cpp)
 endif()
 
 if(CONFIG_DUST_CMD_SHELL_VAR)

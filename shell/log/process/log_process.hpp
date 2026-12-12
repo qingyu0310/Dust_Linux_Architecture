@@ -93,11 +93,19 @@ void Debug(LogEntry* e, const char* fmt, ...);
  */
 void DebugV(LogEntry* e, const char* fmt, va_list ap);
 
+using CommandMirror = void (*)(const char* text);   // 外部命令回执镜像回调
+
 /**
  * @brief 命令响应直发（不经过 DBG 选择，带行尾）
  * @param text 响应文本
  */
 void CommandLine(const char* text);
+
+/**
+ * @brief 设置命令响应镜像回调（供外部 IPC 原路回传）
+ * @param mirror 回调函数指针；nullptr=关闭镜像
+ */
+void SetCommandMirror(CommandMirror mirror);
 
 // ========== 加工原语 ==========
 

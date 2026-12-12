@@ -70,6 +70,12 @@ public:
     static void SendCommandLine(const char* text) { logproc::CommandLine(text); }
 
     /**
+     * @brief 设置命令响应镜像回调（供外部 IPC 原路回传）
+     * @param mirror 回调函数指针；nullptr=关闭镜像
+     */
+    static void SetCommandMirror(logproc::CommandMirror mirror) { logproc::SetCommandMirror(mirror); }
+
+    /**
      * @brief 接管同一终端的命令回显（终端编辑层）；重定向时不启用
      * @return true 成功
      */

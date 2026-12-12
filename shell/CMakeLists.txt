@@ -16,6 +16,9 @@ target_include_directories(framework_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/log/editor
     ${CMAKE_CURRENT_SOURCE_DIR}/var
     ${CMAKE_CURRENT_SOURCE_DIR}/thread
+    ${CMAKE_CURRENT_SOURCE_DIR}/ipc
+    ${CMAKE_CURRENT_SOURCE_DIR}/ipc/cmd
+    ${CMAKE_CURRENT_SOURCE_DIR}/ipc/transport
 )
 
 if(CONFIG_DUST_CMD_SHELL_LOG)
@@ -25,7 +28,8 @@ if(CONFIG_DUST_CMD_SHELL_LOG)
         ${CMAKE_CURRENT_SOURCE_DIR}/log/editor/log_editor.cpp)
 endif()
 
-if(CONFIG_DUST_CMD_SHELL_SOCKET)
+if(CONFIG_DUST_CMD_SHELL)
     target_sources(framework_core PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/socket_input.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/ipc/transport/ipc_transport.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/ipc/cmd/ipc_proto.cpp)
 endif()

@@ -14,10 +14,8 @@ config USE_CMD_SHELL
     default y
     select DUST_CMD_SHELL_LOG
     select DUST_CMD_SHELL_VAR
-    select DUST_CMD_SHELL_SOCKET
     help
-      调试台：控制台线程 + log/var 子命令 + 外部脚本注入用的套接字输入源
-      （/tmp/dust.sock，0600，外部进程写命令行，与终端同一套命令）。
+      调试台：控制台线程 + log/var 子命令 + 外部进程 IPC 接管口（/tmp/dust.sock，0600）
 
 config USE_CMD_CONFIG
     bool "YAML runtime config loader"
