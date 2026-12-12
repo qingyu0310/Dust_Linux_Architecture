@@ -130,6 +130,9 @@ public:
         float notch_hz      = 12.5f;         // 速度反馈陷波中心频率 Hz（<=0 关闭，消 12.5 Hz 耦合共振）
         float notch_q       = 2.5f;          // 陷波品质因数 Q
         float omega_lpf_hz  = 40.0f;         // 速度反馈一阶低通截止频率 Hz（<=0 关闭，压 12-bit 量化台阶）
+        float fric_coulomb  = 0.0f;          // 库仑摩擦前馈 N·m
+        float fric_smooth   = 0.5f;          // 摩擦平滑速度尺度 rad/s
+        float ff_vel        = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
     };
 
     void Init(const Config& config)
@@ -189,10 +192,31 @@ public:
 
         const float omega_filt = FilterOmega(in.big_world_omega, dt);
 
+        if (!target_ready_)
+        {
+            prev_target_    = in.target;
+            lpf_target_vel_ = 0.0f;
+            target_ready_   = true;
+        }
+        float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - prev_target_) / dt : 0.0f;
+        raw_target_vel       = std::clamp(raw_target_vel, -4.0f, 4.0f);
+        prev_target_         = in.target;
+        if (dt > 0.0f)
+        {
+            const float rc    = 1.0f / (6.283185307179586f * 25.0f);
+            const float alpha = dt / (rc + dt);
+            lpf_target_vel_ += alpha * (raw_target_vel - lpf_target_vel_);
+        }
+
+        const float ff   = config_.ff_vel * lpf_target_vel_;
+        const float fric = (config_.fric_smooth > 0.0f)
+                         ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth)
+                         : 0.0f;
+
         alg::lqr::Lqr<2, 1>::State state;
         state << error, omega_filt;
 
-        const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + in.dither);
+        const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
         last_torque_       = torque;
 
         return torque;
@@ -204,11 +228,14 @@ public:
         pos_ready_      = false;
         eso_ready_      = false;
         notch_ready_    = false;
+        target_ready_   = false;
         last_torque_    = 0.0f;
         standstill_div_ = 0.0f;
         notch_z1_       = 0.0f;
         notch_z2_       = 0.0f;
         lpf_omega_      = 0.0f;
+        prev_target_    = 0.0f;
+        lpf_target_vel_ = 0.0f;
     }
 
 private:
@@ -274,9 +301,12 @@ private:
     float                 notch_z1_       = 0.0f;
     float                 notch_z2_       = 0.0f;
     float                 lpf_omega_      = 0.0f;
+    float                 prev_target_    = 0.0f;
+    float                 lpf_target_vel_ = 0.0f;
     bool                  pos_ready_      = false;
     bool                  eso_ready_      = false;
     bool                  notch_ready_    = false;
+    bool                  target_ready_   = false;
 };
 
 /**

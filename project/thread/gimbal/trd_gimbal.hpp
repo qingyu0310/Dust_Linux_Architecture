@@ -38,6 +38,12 @@ constexpr modules::gimbal::BigYaw::Config kBigYawConfig
      0.05f,                                                     // speed_thresh
      0.2f * kDegToRad,                                          // deadband
      1.0f,                                                      // freeze_div
+     12.5f,                                                     // notch_hz
+     2.5f,                                                      // notch_q
+     40.0f,                                                     // omega_lpf_hz
+     0.25f,                                                     // fric_coulomb（c/ws=0.50 < kd=1.85）
+     0.5f,                                                      // fric_smooth
+     1.50f,                                                     // ff_vel（目标角速度前馈，抵消 kd·ω 跟随滞后）
 };
 
 // 小 yaw 控制器参数：±40° 内主导快响跟踪世界角（LQR + 温和 ESO 压残差 <0.5°，J≈0.001055）
