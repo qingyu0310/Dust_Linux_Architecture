@@ -243,11 +243,13 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, dt,
                      big_target, small_target, world_target);
 
+    const float world_omega      = -attitude.gyro[2];   // IMU 倒装（roll≈±180°），gyro_z 与 world_yaw 反向
+    const float big_world_omega  = world_omega - small_joint.omega;
     const float big_world_yaw    = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(world_yaw - small_joint.position)));
     const float big_world_target = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(world_target - small_target)));
 
-    out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{big_world_yaw, big_world_target, dither_big_yaw}, dt);
-    out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{world_yaw, world_target, dither_small_yaw}, dt);
+    out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{big_world_yaw, big_world_target, big_world_omega, dither_big_yaw}, dt);
+    out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{world_yaw, world_target, world_omega, dither_small_yaw}, dt);
 
     out.torque[down] = pitch_down_.Step(ToMotor(feedback.motor[down]), PitchDownInput{target_down, dither_down}, dt);
     out.torque[up]   = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{attitude.pitch * kDegToRad, target_up}, dt);

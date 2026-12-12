@@ -31,7 +31,7 @@ class YawCoop
 {
 public:
     static constexpr float kYawRateLimitRad   = 3.141592653589793f;              // 遥控打满世界角速度 rad/s
-    static constexpr float kSmallSoftLimitRad = 40.0f * 0.017453292519943295f;   // 小 yaw 软限 ±40°
+    static constexpr float kSmallSoftLimitRad = 30.0f * 0.017453292519943295f;   // 小 yaw 软限 ±30°（留足 ±45° 缓冲）
 
     void Init(float big_joint, float world_yaw)
     {
@@ -106,9 +106,10 @@ private:
  */
 struct BigYawInput
 {
-    float big_world_yaw = 0.0f;   // 大 yaw 承载的世界角（world_yaw - small_joint）rad
-    float target        = 0.0f;   // 目标世界角（world_target - small_target）rad
-    float dither        = 0.0f;   // 环内力矩叠加激励 N·m
+    float big_world_yaw   = 0.0f;   // 大 yaw 承载的世界角（world_yaw - small_joint）rad
+    float target          = 0.0f;   // 目标世界角（world_target - small_target）rad
+    float big_world_omega = 0.0f;   // 大 yaw 世界角速度（-gyro_z - small_omega）rad/s
+    float dither          = 0.0f;   // 环内力矩叠加激励 N·m
 };
 
 /**
@@ -126,6 +127,9 @@ public:
         float speed_thresh  = 0.05f;         // 零速判据 rad/s
         float deadband      = 0.0f;          // 角度误差死区 rad
         float freeze_div    = 1.0f;          // 停住时 ESO 降频倍数
+        float notch_hz      = 12.5f;         // 速度反馈陷波中心频率 Hz（<=0 关闭，消 12.5 Hz 耦合共振）
+        float notch_q       = 2.5f;          // 陷波品质因数 Q
+        float omega_lpf_hz  = 40.0f;         // 速度反馈一阶低通截止频率 Hz（<=0 关闭，压 12-bit 量化台阶）
     };
 
     void Init(const Config& config)
@@ -142,7 +146,7 @@ public:
 
     float OnCompute(const motor::Joint& joint, const BigYawInput& in, float dt)
     {
-        if (!std::isfinite(in.big_world_yaw) || !std::isfinite(in.target))
+        if (!std::isfinite(in.big_world_yaw) || !std::isfinite(in.target) || !std::isfinite(in.big_world_omega))
         {
             Reset();
             return 0.0f;
@@ -183,8 +187,10 @@ public:
             error = 0.0f;
         }
 
+        const float omega_filt = FilterOmega(in.big_world_omega, dt);
+
         alg::lqr::Lqr<2, 1>::State state;
-        state << error, joint.omega;
+        state << error, omega_filt;
 
         const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + in.dither);
         last_torque_       = torque;
@@ -197,11 +203,57 @@ public:
         eso_.Reset();
         pos_ready_      = false;
         eso_ready_      = false;
+        notch_ready_    = false;
         last_torque_    = 0.0f;
         standstill_div_ = 0.0f;
+        notch_z1_       = 0.0f;
+        notch_z2_       = 0.0f;
+        lpf_omega_      = 0.0f;
     }
 
 private:
+    float FilterOmega(float x, float dt)
+    {
+        float y = x;
+
+        // 1) 二阶 Biquad 陷波：精准衰减 12.5 Hz 大小 yaw 耦合共振，低频段（0~5 Hz）几乎无相移
+        if (config_.notch_hz > 0.0f && config_.notch_q > 0.0f && dt > 0.0f)
+        {
+            if (!notch_ready_)
+            {
+                const float w0    = 6.283185307179586f * config_.notch_hz * dt;
+                const float alpha = std::sin(w0) / (2.0f * config_.notch_q);
+                const float cs    = std::cos(w0);
+                const float inv_a0 = 1.0f / (1.0f + alpha);
+                notch_b0_   = inv_a0;
+                notch_b1_   = -2.0f * cs * inv_a0;
+                notch_b2_   = inv_a0;
+                notch_a1_   = notch_b1_;
+                notch_a2_   = (1.0f - alpha) * inv_a0;
+                notch_z1_   = 0.0f;
+                notch_z2_   = 0.0f;
+                lpf_omega_  = x;
+                notch_ready_ = true;
+            }
+
+            const float out = notch_b0_ * y + notch_z1_;
+            notch_z1_ = notch_b1_ * y - notch_a1_ * out + notch_z2_;
+            notch_z2_ = notch_b2_ * y - notch_a2_ * out;
+            y = out;
+        }
+
+        // 2) 一阶低通：压掉 >40 Hz 的 12-bit 电机速度量化台阶
+        if (config_.omega_lpf_hz > 0.0f && dt > 0.0f)
+        {
+            const float rc    = 1.0f / (6.283185307179586f * config_.omega_lpf_hz);
+            const float alpha = dt / (rc + dt);
+            lpf_omega_ += alpha * (y - lpf_omega_);
+            y = lpf_omega_;
+        }
+
+        return y;
+    }
+
     static float Wrap(float rad)
     {
         return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(rad)));
@@ -214,8 +266,17 @@ private:
     float                 unwrapped_      = 0.0f;
     float                 last_torque_    = 0.0f;
     float                 standstill_div_ = 0.0f;
+    float                 notch_b0_       = 1.0f;
+    float                 notch_b1_       = 0.0f;
+    float                 notch_b2_       = 0.0f;
+    float                 notch_a1_       = 0.0f;
+    float                 notch_a2_       = 0.0f;
+    float                 notch_z1_       = 0.0f;
+    float                 notch_z2_       = 0.0f;
+    float                 lpf_omega_      = 0.0f;
     bool                  pos_ready_      = false;
     bool                  eso_ready_      = false;
+    bool                  notch_ready_    = false;
 };
 
 /**
@@ -223,9 +284,10 @@ private:
  */
 struct SmallYawInput
 {
-    float world_yaw = 0.0f;   // IMU 世界偏航角 rad
-    float target    = 0.0f;   // 目标世界偏航角 rad
-    float dither    = 0.0f;   // 环内力矩叠加激励 N·m
+    float world_yaw   = 0.0f;   // IMU 世界偏航角 rad
+    float target      = 0.0f;   // 目标世界偏航角 rad
+    float world_omega = 0.0f;   // 角速度反馈 rad/s（正常模式用 IMU gyro，回零模式用电机角速度）
+    float dither      = 0.0f;   // 环内力矩叠加激励 N·m
 };
 
 /**
@@ -263,7 +325,7 @@ public:
 
     float OnCompute(const motor::Joint& joint, const SmallYawInput& in, float dt)
     {
-        if (!std::isfinite(in.world_yaw) || !std::isfinite(in.target))
+        if (!std::isfinite(in.world_yaw) || !std::isfinite(in.target) || !std::isfinite(in.world_omega))
         {
             Reset();
             return 0.0f;
@@ -305,7 +367,7 @@ public:
         }
 
         alg::lqr::Lqr<2, 1>::State state;
-        state << error, joint.omega;
+        state << error, in.world_omega;
 
         const float fric = (config_.fric_smooth > 0.0f)
                          ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth)

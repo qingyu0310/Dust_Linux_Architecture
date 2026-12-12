@@ -31,9 +31,9 @@ using Slot = modules::gimbal::Slot;
 // 大 yaw 控制器参数：±40° 软限内不主动动，超限或被拨动时用 LQR + ESO(1 kHz 电机角) 回位（J≈0.063）
 constexpr modules::gimbal::BigYaw::Config kBigYawConfig
 {
-    { "big_yaw", -1.0f, 0.0f, 4.0f },
-    { 2.983245f, 0.703244f },                                   // LQR K=[角度项, 角速度项]（fn=1.10 Hz, zeta=0.81）
-     8.0f,                                                      // eso_bandwidth rad/s（吃掉 0.64 N·m 静摩擦）
+    { "big_yaw", -1.0f, 0.0f, 7.0f },
+    { 12.00f,   1.85f    },                                     // LQR K=[角度项, 角速度项]（kd 提回 1.85 压超调，ζ≈1.06）
+     6.5f,                                                      // eso_bandwidth rad/s（加快消静差，避开高频共振）
      15.873f,                                                   // eso_b0 = 1 / 0.063
      0.05f,                                                     // speed_thresh
      0.2f * kDegToRad,                                          // deadband
@@ -43,16 +43,16 @@ constexpr modules::gimbal::BigYaw::Config kBigYawConfig
 // 小 yaw 控制器参数：±40° 内主导快响跟踪世界角（LQR + 温和 ESO 压残差 <0.5°，J≈0.001055）
 constexpr modules::gimbal::SmallYaw::Config kSmallYawConfig
 {
-    { "small_yaw", 1.0f, -1.75f * kDegToRad, 4.0f },
-    { 3.50f, 0.24f },                                           // LQR K=[角度项, 角速度项]（加大阻尼压超调，补偿 IMU 延时）
-     10.0f,                                                     // eso_bandwidth（温和 10 rad/s 吃掉 0.34 N·m 静差）
+    { "small_yaw", 1.0f,  8.25f * kDegToRad, 7.0f },
+    { 6.00f, 0.39f },                                           // LQR K=[角度项, 角速度项]（略提刚度压掉最后 1° 残差，维持同阻尼防超调）
+     7.0f,                                                      // eso_bandwidth（7 rad/s 平衡消静差速度与大阶跃过冲）
      947.867f,                                                  // eso_b0 = 1 / 0.001055
     -45.0f * kDegToRad,
      45.0f * kDegToRad,
      0.05f,                                                     // speed_thresh
-     0.1f  * kDegToRad,                                         // deadband：0.1° 误差死区
-     4.0f,                                                      // freeze_div：停住时降频 4 倍防慢爬
-     0.18f,                                                     // fric_coulomb（c/ws=0.225 < kd=0.24，保证零速正阻尼）
+     0.05f * kDegToRad,                                         // deadband：0.05° 误差死区
+     1.0f,                                                      // freeze_div：停住不降频，避免低速极限环
+     0.22f,                                                     // fric_coulomb（c/ws=0.275 < kd=0.30，保证零速正阻尼）
      0.8f,                                                      // fric_smooth
 };
 
