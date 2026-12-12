@@ -17,8 +17,10 @@
 #include "thread.hpp"
 #include "var.hpp"
 #include "trd_chassis.hpp"
+#include "../gimbal/trd_gimbal.hpp"
 #include "algorithm/controller/pid/pid.hpp"
 #include "topic/chassis/chassis.hpp"
+#include "topic/gimbal/gimbal.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -40,7 +42,9 @@ static Pid   pid_[kMotorCount] {};        			// 四轮速度环
 static float last_target_[kMotorCount] {};        	// 惯性前馈上一拍目标
 static bool  target_valid_[kMotorCount] {};       	// 闭环切入首拍不做目标差分
 
-static Subscriber<Feedback> feedback_sub_ {pub_};   // 反馈订阅者（遥控 + 电机）
+static Subscriber<Feedback>                feedback_sub_ {pub_};                   // 反馈订阅者（遥控 + 电机）
+static Subscriber<topic::gimbal::Feedback> gimbal_sub_   {topic::gimbal::pub_};    // 云台反馈（取大小 yaw 关节角）
+static topic::gimbal::Feedback             gimbal_cache_ {};                        // 最新一帧云台反馈
 
 static std::chrono::steady_clock::time_point last_tick_ {};  	 // 上一拍时刻
 static bool have_last_tick_ = false;              				 // 是否已有上一拍时刻
@@ -154,11 +158,17 @@ static init::Thread::TaskResult Task(void* context)
     Feedback feedback {};
     feedback_sub_.TakeLatest(feedback);
 
-    float v_limit = 0.0f, w_limit = 0.0f;
+    if (topic::gimbal::Feedback gf {}; gimbal_sub_.TakeLatest(gf) == Take::Ok)
+    {
+        gimbal_cache_ = gf;
+    }
+
+    float v_limit = 0.0f, w_limit = 0.0f, yaw_offset_deg = 0.0f;
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
-        v_limit = chassis_v;
-        w_limit = chassis_w;
+        v_limit        = chassis_v;
+        w_limit        = chassis_w;
+        yaw_offset_deg = chassis_yaw_offset;
     }
 
     const bool enabled = feedback.remote.IsOn(Control::Robot);
@@ -169,8 +179,22 @@ static init::Thread::TaskResult Task(void* context)
 
     if (enabled)
     {
-        vx = feedback.remote.axis[0] * v_limit;
-        vy = feedback.remote.axis[1] * v_limit;
+        const float vx_cmd = feedback.remote.axis[0] * v_limit;
+        const float vy_cmd = feedback.remote.axis[1] * v_limit;
+
+        const auto&   big_cfg    = thread::gimbal::kBigYawConfig.motor;
+        const auto&   small_cfg  = thread::gimbal::kSmallYawConfig.motor;
+        const uint8_t big_slot   = static_cast<uint8_t>(thread::gimbal::Slot::BigYaw);
+        const uint8_t small_slot = static_cast<uint8_t>(thread::gimbal::Slot::SmallYaw);
+
+        const float big_joint   = big_cfg.direction * gimbal_cache_.motor[big_slot].position - big_cfg.zero_offset;
+        const float small_joint = small_cfg.direction * gimbal_cache_.motor[small_slot].position - small_cfg.zero_offset;
+        const float theta       = big_joint + small_joint - yaw_offset_deg * thread::gimbal::kDegToRad;
+
+        const float cs = std::cos(theta);
+        const float sn = std::sin(theta);
+        vx = vx_cmd * cs - vy_cmd * sn;
+        vy = vx_cmd * sn + vy_cmd * cs;
     }
 
     float target[kMotorCount] {};
@@ -201,8 +225,8 @@ static init::Thread::TaskResult Task(void* context)
         {
             const float omega = feedback.motor[i].omega;
 
-            // 目标为 0 视为停车：清积分，避免残留积分电流顶住电机
-            if (std::fabs(target[i]) < kStopTarget)
+            // 目标为 0 且已停稳才清积分断流；还在滑行时继续用速度环主动刹停
+            if (std::fabs(target[i]) < kStopTarget && std::fabs(omega) < 0.3f)
             {
                 ResetSpeedControl(i);
                 continue;
@@ -293,8 +317,9 @@ void thread_join()
     thread_.Join();
 }
 
-REGISTER_SHELL_VAR("chassis_v", chassis_v, var_mutex_);
-REGISTER_SHELL_VAR("chassis_w", chassis_w, var_mutex_);
+REGISTER_SHELL_VAR("chassis_v",          chassis_v,          var_mutex_);
+REGISTER_SHELL_VAR("chassis_w",          chassis_w,          var_mutex_);
+REGISTER_SHELL_VAR("chassis_yaw_offset", chassis_yaw_offset, var_mutex_);
 
 REGISTER_INIT(thread_init, LateInit, Mid, ContinueOnFail, nullptr, "chassis_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "chassis_start");
