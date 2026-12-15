@@ -38,7 +38,7 @@ jobs:
         id: cache-soem
         uses: actions/cache@v4
         with:
-          path: /usr/local/soem-install
+          path: ${{ runner.temp }}/soem-install
           key: soem-${{ runner.os }}-v2
 
       - name: Build and install SOEM
@@ -47,14 +47,14 @@ jobs:
           git clone --depth 1 https://github.com/OpenEtherCATsociety/SOEM.git /tmp/SOEM
           cmake -S /tmp/SOEM -B /tmp/SOEM/build \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr/local/soem-install
+            -DCMAKE_INSTALL_PREFIX="${{ runner.temp }}/soem-install"
           cmake --build /tmp/SOEM/build -j"$(nproc)"
           cmake --install /tmp/SOEM/build
 
       - name: Expose SOEM to /usr/local
         run: |
-          sudo cp -a /usr/local/soem-install/include/* /usr/local/include/
-          sudo cp -a /usr/local/soem-install/lib/* /usr/local/lib/
+          sudo cp -a "${{ runner.temp }}/soem-install/include/"* /usr/local/include/
+          sudo cp -a "${{ runner.temp }}/soem-install/lib/"* /usr/local/lib/
           sudo ldconfig
 
       - name: Configure and build dust_app
