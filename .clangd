@@ -1,7 +1,7 @@
 # 仓库根 clangd 配置
 # 让  各子层也能用 build/ 的编译数据库
 CompileFlags:
-  CompilationDatabase: build
+  CompilationDatabase: project/build
   Add:
     - -ferror-limit=0
     - -Wno-unused-variable
