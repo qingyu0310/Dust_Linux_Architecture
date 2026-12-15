@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# 自动检测远端版本，有更新则拉取并增量编译后运行；一致或离线时直接运行本地版本。
+#
+# 用法：
+#   ./cmd/build/auto_run.sh [选项] [-- 程序参数...]
+#
+# 选项：
+#   --remote <name>         远端名（默认: origin）
+#   --branch <name>         分支名（默认: 当前分支，或 main）
+#   --probe-timeout <sec>   版本探针超时秒数（默认: 5，也可用环境变量 DUST_PROBE_TIMEOUT）
+#   --pull-timeout <sec>    拉取代码超时秒数（默认: 30，也可用环境变量 DUST_PULL_TIMEOUT）
+#   --clean                 触发更新编译时执行全量重建（build.sh --clean）
+#   -h, --help              显示本帮助
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+APP="${ROOT}/project/build/project/dust_app"
+
+REMOTE="${DUST_REMOTE:-origin}"
+BRANCH="${DUST_BRANCH:-}"
+PROBE_TIMEOUT="${DUST_PROBE_TIMEOUT:-5}"
+PULL_TIMEOUT="${DUST_PULL_TIMEOUT:-30}"
+CLEAN_BUILD=0
+APP_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --remote)        REMOTE="$2"; shift 2 ;;
+        --branch)        BRANCH="$2"; shift 2 ;;
+        --probe-timeout) PROBE_TIMEOUT="$2"; shift 2 ;;
+        --pull-timeout)  PULL_TIMEOUT="$2"; shift 2 ;;
+        --clean)         CLEAN_BUILD=1; shift ;;
+        -h|--help)
+            sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
+        --)
+            shift
+            APP_ARGS=("$@")
+            break ;;
+        *)
+            APP_ARGS+=("$1")
+            shift ;;
+    esac
+done
+
+validate_pos_int() {
+    local name="$1" val="$2"
+    if ! [[ "${val}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "[auto] 参数错误: ${name} 必须是正整数（当前: ${val}）" >&2
+        exit 2
+    fi
+}
+
+validate_pos_int "--probe-timeout" "${PROBE_TIMEOUT}"
+validate_pos_int "--pull-timeout" "${PULL_TIMEOUT}"
+
+run_build() {
+    if [[ "${CLEAN_BUILD}" -eq 1 ]]; then
+        "${ROOT}/cmd/build/build.sh" --clean
+    else
+        "${ROOT}/cmd/build/build.sh"
+    fi
+}
+
+run_app() {
+    if [[ ! -x "${APP}" ]]; then
+        echo "[auto] 本地尚无可执行程序，先执行编译..."
+        run_build
+    fi
+    exec "${ROOT}/cmd/build/run.sh" "${APP_ARGS[@]}"
+}
+
+if ! git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "[auto] 警告: 当前目录不是 Git 仓库，跳过版本检测，直接运行本地版本" >&2
+    run_app
+fi
+
+if [[ -z "${BRANCH}" ]]; then
+    BRANCH="$(git -C "${ROOT}" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "main")"
+fi
+
+LOCAL_SHA="$(git -C "${ROOT}" rev-parse HEAD)"
+SSH_CMD="ssh -o ConnectTimeout=${PROBE_TIMEOUT} -o BatchMode=yes"
+
+echo "[auto] 检测远端版本 (${REMOTE}/${BRANCH}, 探针超时 ${PROBE_TIMEOUT}s)..."
+REMOTE_LINE=""
+if ! REMOTE_LINE="$(GIT_SSH_COMMAND="${SSH_CMD}" timeout "${PROBE_TIMEOUT}s" \
+    git -C "${ROOT}" ls-remote "${REMOTE}" "refs/heads/${BRANCH}" 2>/dev/null)"; then
+    echo "[auto] 警告: 远端版本检测超时或网络不可达，降级运行本地版本 (${LOCAL_SHA:0:7})" >&2
+    run_app
+fi
+
+REMOTE_SHA="$(awk 'NR==1 {print $1}' <<< "${REMOTE_LINE}")"
+if [[ -z "${REMOTE_SHA}" ]]; then
+    echo "[auto] 警告: 未找到远端分支 ${REMOTE}/${BRANCH}，降级运行本地版本 (${LOCAL_SHA:0:7})" >&2
+    run_app
+fi
+
+HAS_DIRTY_TRACKED=0
+if ! git -C "${ROOT}" diff --quiet || ! git -C "${ROOT}" diff --cached --quiet; then
+    HAS_DIRTY_TRACKED=1
+fi
+
+if [[ "${LOCAL_SHA}" == "${REMOTE_SHA}" && "${HAS_DIRTY_TRACKED}" -eq 0 ]]; then
+    echo "[auto] 已是最新版本 (${LOCAL_SHA:0:7})，直接运行"
+    run_app
+fi
+
+if [[ "${LOCAL_SHA}" != "${REMOTE_SHA}" ]]; then
+    echo "[auto] 发现新版本: 本地 ${LOCAL_SHA:0:7} -> 远端 ${REMOTE_SHA:0:7}"
+else
+    echo "[auto] 检测到本地存在未提交改动，将从远端覆盖同步 (${REMOTE_SHA:0:7})"
+fi
+
+echo "[auto] 正在拉取更新并覆盖本地 (超时 ${PULL_TIMEOUT}s)..."
+if ! GIT_SSH_COMMAND="${SSH_CMD}" timeout "${PULL_TIMEOUT}s" \
+    git -C "${ROOT}" fetch "${REMOTE}" "${BRANCH}"; then
+    echo "[auto] 警告: 拉取远端更新失败或超时，降级运行本地版本 (${LOCAL_SHA:0:7})" >&2
+    run_app
+fi
+
+git -C "${ROOT}" reset --hard "${REMOTE}/${BRANCH}"
+
+echo "[auto] 代码已更新至 $(git -C "${ROOT}" rev-parse --short HEAD)，开始编译..."
+run_build
+
+echo "[auto] 编译完成，启动程序..."
+exec "${ROOT}/cmd/build/run.sh" "${APP_ARGS[@]}"

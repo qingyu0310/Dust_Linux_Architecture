@@ -4,9 +4,10 @@
 # 用法：
 #   dust build [--clean] [--config <file>]   配置并构建
 #   dust run [--build]                       运行
+#   dust auto [选项]                         检测远端更新，有更新则拉取编译后运行
 #   dust help                                打印本说明
 #
-# 本脚本只做分发，实际动作在 build.sh / run.sh。
+# 本脚本只做分发，实际动作在 build.sh / run.sh / auto_run.sh。
 
 set -euo pipefail
 
@@ -17,8 +18,9 @@ usage() {
 }
 
 case "${1:-}" in
-    build) shift; exec "${HERE}/build.sh" "$@" ;;
-    run)   shift; exec "${HERE}/run.sh"   "$@" ;;
+    build) shift; exec "${HERE}/build.sh"    "$@" ;;
+    run)   shift; exec "${HERE}/run.sh"      "$@" ;;
+    auto)  shift; exec "${HERE}/auto_run.sh" "$@" ;;
     help|-h|--help|"") usage; exit 0 ;;
     *)
         echo "未知子命令: $1" >&2
