@@ -81,19 +81,6 @@ config TRD_GIMBAL
 
 # ============================================================================
 
-# =================               TRD_ROS2               =====================
-
-config TRD_ROS2
-    bool "ROS 2 EtherCAT PDO forwarding thread"
-    default n
-    depends on TRD_ETHERCAT
-    select DUST_TPC_ECAT_RX
-    help
-      将 MCU PDO 发布到 /ecat/rx_pdo，订阅 /ecat/tx_pdo 下发完整命令 PDO。
-      需要加载 ROS 2 环境，关闭后不依赖 ROS 2。
-
-# ============================================================================
-
 # =================               TRD_TEST               ====================
 
 config TRD_TEST

@@ -28,7 +28,6 @@
 #pragma once
 
 #include <cstdarg>
-#include <cstdint>
 #include "log_process.hpp"
 
 namespace debug

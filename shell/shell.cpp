@@ -499,16 +499,7 @@ static void thread_join()
     Log::Flush();
 }
 
-/**
- * @brief 释放调试台资源，保留后续清理日志的直发能力
- */
-static void Release()
-{
-    Log::EndInput();
-    Log::Flush();
-}
-
-REGISTER_INIT(thread_init, PreInit, High, HaltOnFail, Release, "shell_init");
+REGISTER_INIT(thread_init, PreInit, High, "shell_init");
 REGISTER_THREAD(thread_start, PreThread, thread_stop, thread_join, "shell_start");
 
 } // namespace debug

@@ -368,7 +368,7 @@ static void CmdListSub(uint8_t* args)
         Log::SendCommandLine("?: var list|get <name>|set <name> <value>");
         return;
     }
-    if (__start_shell_var == nullptr || __stop_shell_var == nullptr || __start_shell_var == __stop_shell_var)
+    if (__start_shell_var == nullptr || __stop_shell_var == nullptr || +__start_shell_var == +__stop_shell_var)
     {
         Log::SendCommandLine("(none)");
         return;

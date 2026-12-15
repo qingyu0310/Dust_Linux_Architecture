@@ -13,7 +13,6 @@
 #include "log.hpp"
 #include "thread.hpp"
 #include <cmath>
-#include <cstdint>
 
 namespace thread::test
 {
@@ -75,7 +74,7 @@ void thread_join()
     thread_.Join();
 }
 
-REGISTER_INIT(thread_init, LateInit, High, HaltOnFail, nullptr, "test_init");
+REGISTER_INIT(thread_init, LateInit, High, "test_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "test_start");
 
 } // namespace thread::test

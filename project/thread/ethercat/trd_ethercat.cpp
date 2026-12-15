@@ -13,9 +13,6 @@
 #include "log.hpp"
 #include "thread.hpp"
 #include "pdo_layout.hpp"
-#include <chrono>
-#include <cstdint>
-#include <cstring>
 #include "topic/chassis/chassis.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include "topic/imu/imu.hpp"
@@ -29,13 +26,13 @@ using namespace topic;
 
 static init::Thread thread_ {};
 
-static Config config_ {};   						// 主站配置：网口 enp3s0，在 thread_init 里填
+static Config config_ {};   						                                 // 主站配置：网口 enp3s0，在 thread_init 里填
 static Ecat<PdoOutputs, PdoInputs> ecat_ {};
 
-static Subscriber<chassis::Command> chassis_sub_ {chassis::sub_}; 		// 命令订阅者（过期判定在 Channel 内）
-static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::sub_};   		// 云台命令订阅者
+static Subscriber<chassis::Command> chassis_sub_ {chassis::sub_ }; 		// 命令订阅者（过期判定在 Channel 内）
+static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::sub_  };   		// 云台命令订阅者
 
-static bool feedback_invalid_ = false;  			// 上一帧反馈是否校验失败（只用于跳变日志）
+static bool feedback_invalid_ = false;  			                                 // 上一帧反馈是否校验失败（只用于跳变日志）
 
 /**
  * @brief 组一帧 RxPDO 并发送
@@ -326,17 +323,10 @@ void thread_stop()
 void thread_join()
 {
     thread_.Join();
-}
-
-/**
- * @brief 关闭主站，支持未初始化与重复调用
- */
-void Release()
-{
     ecat_.Close();
 }
 
-REGISTER_INIT(thread_init, MidInit, High, HaltOnFail, Release, "ethercat_init");
+REGISTER_INIT(thread_init, MidInit, High, "ethercat_init");
 REGISTER_THREAD(thread_start, MidThread, thread_stop, thread_join, "ethercat_start");
 
 } // namespace thread::ethercat

@@ -1,7 +1,7 @@
 /**
  * @file Init_entry.hpp
  * @author qingyu
- * @brief 初始化与线程注册项：阶段、优先级、失败策略、清理回调与启动耗时槽
+ * @brief 初始化与线程注册项：阶段、优先级与启动耗时槽
  * @version 0.2
  * @date 2026-10-29
  *
@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <cstdint>
 #include "boot_timing.hpp"
 
 namespace init
@@ -24,9 +23,9 @@ namespace init
 using InitFunc = bool (*)();
 
 /**
- * @brief 资源释放、停止通知或线程等待回调
+ * @brief 线程停止通知或等待回调
  */
-using CleanupFunc = void (*)();
+using ThreadFunc = void (*)();
 
 /**
  * @brief 初始化阶段：按 Pre、Early、Mid、Late、App 顺序执行
@@ -63,25 +62,14 @@ enum class InitLevel
 };
 
 /**
- * @brief 初始化失败策略：停止后续启动或继续执行
- */
-enum class InitFailPolicy
-{
-    HaltOnFail = 0,
-    ContinueOnFail
-};
-
-/**
  * @brief 初始化注册项：资源所属组件声明，启动层统一遍历
  */
 struct InitEntry
 {
     InitFunc        function;   // 初始化函数，返回成功状态
-    CleanupFunc     cleanup;    // 部分初始化失败与退出时的资源释放
     BootTimingSlot* timing;     // 本项耗时槽（.boot_timing 段）
     InitStage       stage;      // 所属初始化阶段
     InitLevel       level;      // 同阶段初始化优先级：High → Mid → Low
-    InitFailPolicy  fail;       // 初始化失败后的处理策略
     const char*     name;       // 日志中的组件标识
 };
 
@@ -91,8 +79,8 @@ struct InitEntry
 struct ThreadEntry
 {
     InitFunc        start;        // 创建线程后立即返回
-    CleanupFunc     request_stop; // 通知停止并解除阻塞
-    CleanupFunc     join;         // 等待线程退出
+    ThreadFunc      request_stop; // 通知停止并解除阻塞
+    ThreadFunc      join;         // 等待线程退出
     BootTimingSlot* timing;       // 本项耗时槽（.boot_timing 段）
     ThreadStage     stage;        // 所属线程启动阶段
     const char*     name;         // 日志中的组件标识
@@ -109,19 +97,15 @@ struct ThreadEntry
  * @param fn 初始化函数，返回 true 表示成功
  * @param stage_ 初始化阶段
  * @param level_ 同阶段初始化优先级（High/Mid/Low）
- * @param fail_ 失败策略
- * @param cleanup_ 清理函数，须支持部分初始化和未初始化状态
  * @param name_ 组件名称，用于启动日志
  */
-#define REGISTER_INIT(fn, stage_, level_, fail_, cleanup_, name_)                                  \
+#define REGISTER_INIT(fn, stage_, level_, name_)                                                   \
     static BootTimingSlot DUST_JOIN(dust_timing_, fn)                                              \
         __attribute__((used, section(".boot_timing"), aligned(8))) = { name_, 0, false };          \
     static const init::InitEntry DUST_JOIN(dust_init_, fn){fn,                                     \
-                                                           cleanup_,                               \
                                                            &DUST_JOIN(dust_timing_, fn),           \
                                                            init::InitStage::stage_,                \
                                                            init::InitLevel::level_,                \
-                                                           init::InitFailPolicy::fail_,            \
                                                            name_};                                 \
     static const init::InitEntry* const DUST_JOIN(dust_init_ptr_, fn)                              \
         __attribute__((used, section(".user_init"), aligned(sizeof(void*)))) =                     \

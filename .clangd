@@ -1,25 +1,11 @@
 # 仓库根 clangd 配置
 # 让  各子层也能用 build/ 的编译数据库
 CompileFlags:
-  CompilationDatabase: /home/rmconstruction/Desktop/qingyu/project/build
+  CompilationDatabase: build
   Add:
     - -ferror-limit=0
     - -Wno-unused-variable
     - "-Wno-#pragma-messages"
-    - -isystem
-    - /usr/include/c++/11
-    - -isystem
-    - /usr/include/x86_64-linux-gnu/c++/11
-    - -isystem
-    - /usr/include/c++/11/backward
-    - -isystem
-    - /usr/lib/gcc/x86_64-linux-gnu/11/include
-    - -isystem
-    - /usr/local/include
-    - -isystem
-    - /usr/include/x86_64-linux-gnu
-    - -isystem
-    - /usr/include
   Remove:
     - -mabi=*
     - -march=*

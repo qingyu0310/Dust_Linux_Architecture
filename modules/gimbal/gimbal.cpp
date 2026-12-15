@@ -241,8 +241,8 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     float big_target   = 0.0f;
     float small_target = 0.0f;
     float world_target = 0.0f;
-    yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, down_joint.position, dt,
-                     big_target, small_target, world_target);
+
+    yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, down_joint.position, dt, big_target, small_target, world_target);
 
     const float world_omega      = -attitude.gyro[2];   // IMU 倒装（roll≈±180°），gyro_z 与 world_yaw 反向
     const float big_world_omega  = world_omega - small_joint.omega;

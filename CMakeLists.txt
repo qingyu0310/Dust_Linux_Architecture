@@ -103,9 +103,7 @@ add_library(framework_core STATIC
     init/startup/boot_timing.cpp
     init/signal_handler.cpp
     init/thread/thread_fault.cpp)
-if(CONFIG_DUST_CMD_CONFIG)
-    target_sources(framework_core PRIVATE cmd/config/config.cpp)
-endif()
+    
 # 各子目录加入全局 include：业务线程仍然只写 #include "thread.hpp" / "Init_entry.hpp"
 target_include_directories(framework_core PUBLIC
     ${PROJECT_SOURCE_DIR}

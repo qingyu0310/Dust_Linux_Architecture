@@ -321,7 +321,7 @@ REGISTER_SHELL_VAR("chassis_v",          chassis_v,          var_mutex_);
 REGISTER_SHELL_VAR("chassis_w",          chassis_w,          var_mutex_);
 REGISTER_SHELL_VAR("chassis_yaw_offset", chassis_yaw_offset, var_mutex_);
 
-REGISTER_INIT(thread_init, LateInit, Mid, ContinueOnFail, nullptr, "chassis_init");
+REGISTER_INIT(thread_init, LateInit, Mid, "chassis_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "chassis_start");
 
 } // namespace thread::chassis

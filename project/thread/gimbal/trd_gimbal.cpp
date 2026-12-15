@@ -25,7 +25,6 @@ namespace thread::gimbal
 {
 
 using modules::gimbal::GimbalManager;
-using modules::gimbal::Slot;
 
 static GimbalManager gimbal_ {};   // 云台总合管理类（纯计算）
 static init::Thread thread_ {};    // 周期线程
@@ -163,7 +162,7 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
         gimbal_.EnableSlot(slot,
             [&] { PublishSlot(slot, topic::gimbal::Cmd::Enable); },
             [&] { PublishSlot(slot, topic::gimbal::Cmd::Normal); },
-            [&]
+             [&]
             {
                 topic::gimbal::Feedback feedback {};
                 feedback_sub_.TakeLatest(feedback);
@@ -283,7 +282,7 @@ void thread_join()
     thread_.Join();
 }
 
-REGISTER_INIT(thread_init, LateInit, Mid, ContinueOnFail, nullptr, "gimbal_init");
+REGISTER_INIT(thread_init, LateInit, Mid, "gimbal_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_start");
 
 REGISTER_SHELL_VAR_NOTIFY("gimbal_cmd_",             shell_cmd_,            var_mutex_, SetDisable,        nullptr);

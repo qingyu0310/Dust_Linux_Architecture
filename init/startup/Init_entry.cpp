@@ -1,7 +1,7 @@
 /**
  * @file Init_entry.cpp
  * @author qingyu
- * @brief 统一启动实现：注册表遍历、启动耗时记录、停止请求和逆序资源清理
+ * @brief 统一启动实现：注册表遍历、启动耗时记录与线程停止回收
  * @version 0.2
  * @date 2026-10-29
  *
@@ -33,7 +33,6 @@ extern "C"
 namespace
 {
     
-std::vector<const init::InitEntry*> resources;     // 成功初始化资源，按实际顺序登记
 std::vector<const init::ThreadEntry*> threads;     // 已尝试启动线程，包含部分启动失败项
 std::atomic<bool> stop{false};                  // 主线程与业务线程共享停止请求
 std::atomic<int>  status{0};                    // 退出状态，非零错误不会被正常停止覆盖
@@ -59,9 +58,9 @@ uint64_t ElapsedNs(const std::chrono::steady_clock::time_point& begin)
 }
 
 /**
- * @brief 执行清理回调；异常转为退出错误，继续清理其他资源
+ * @brief 执行线程停止或等待回调；异常转为退出错误，继续处理其他线程
  */
-void Cleanup(init::CleanupFunc function)
+void Invoke(init::ThreadFunc function)
 {
     if (!function)
     {
@@ -145,7 +144,7 @@ static const char* StageName(init::ThreadStage stage)
 /**
  * @brief 执行一个初始化阶段，同阶段先 High、再 Mid、最后 Low
  *
- * 同等级允许多项，按链接表顺序遍历；失败策略与等级独立。
+ * 同等级允许多项，按链接表顺序遍历；任一项失败立即中止启动。
  * @param stage 当前初始化阶段
  * @return true 阶段完成；false 启动中止
  */
@@ -185,17 +184,12 @@ static bool RunStage(init::InitStage stage)
 
             if (success)
             {
-                resources.push_back(entry);
                 continue;
             }
 
-            Cleanup(entry->cleanup); // 部分初始化失败也须清理本项资源。
             DUST_LOG_ERR("[boot] %s init failed", entry->name);
-            if (entry->fail == init::InitFailPolicy::HaltOnFail)
-            {
-                System_RequestStop(1);
-                return false;
-            }
+            System_RequestStop(1);
+            return false;
         }
     }
 
@@ -262,7 +256,6 @@ static bool StartupEntries()
         throw std::logic_error("startup already called");
     }
     started = true;
-    resources.reserve(__user_init_end - __user_init_start);
     threads.reserve(__user_thread_end - __user_thread_start);
 
     if (!RunStage(init::InitStage::PreInit)   || !RunStage(init::ThreadStage::PreThread))
@@ -346,7 +339,7 @@ void System_WaitForStop()
 }
 
 /**
- * @brief 统一退出：先通知所有线程，再等待退出，最后释放资源
+ * @brief 统一退出：先通知所有线程，再等待退出
  */
 int System_Shutdown()
 {
@@ -354,19 +347,13 @@ int System_Shutdown()
 
     for (auto it = threads.rbegin(); it != threads.rend(); ++it)
     {
-        Cleanup((*it)->request_stop);
+        Invoke((*it)->request_stop);
     }
     for (auto it = threads.rbegin(); it != threads.rend(); ++it)
     {
-        Cleanup((*it)->join);
+        Invoke((*it)->join);
     }
     threads.clear();
 
-    for (auto it = resources.rbegin(); it != resources.rend(); ++it)
-    {
-        Cleanup((*it)->cleanup);
-    }
-
-    resources.clear();
     return status.load();
 }
