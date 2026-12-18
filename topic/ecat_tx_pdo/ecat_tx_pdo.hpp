@@ -27,7 +27,7 @@ constexpr uint32_t kCommandMagic = 0x31434D43;  // "CMC1"
 #pragma pack(push, 1)
 
 /**
- * @brief RxPDO 命令头（偏移 0，11 B）
+ * @brief RxPDO 命令头（偏移 0，12 B）
  */
 struct CommandHeader
 {
@@ -35,6 +35,7 @@ struct CommandHeader
     uint16_t byte_length;            // 必须 256
     uint32_t compute_time_us;        // 主站控制计算耗时，诊断用
     bool     flags;                  // true=允许从站发送控制指令
+    uint8_t  node_cmd;               // 节点控制：0=正常，1=软复位进入 Bootloader
 
     /**
      * @brief 填命令头
@@ -45,6 +46,7 @@ struct CommandHeader
         byte_length     = kPdoBytes;
         compute_time_us = 0;
         flags           = true;   // 放行：允许从站转发控制指令
+        node_cmd        = 0;
     }
 };
 
@@ -81,7 +83,7 @@ struct Message
 #pragma pack(pop)
 
 static_assert(sizeof(float) == 4, "PDO requires IEEE 754 binary32");
-static_assert(sizeof(CommandHeader) == 11, "CommandHeader must be 11 bytes");
+static_assert(sizeof(CommandHeader) == 12, "CommandHeader must be 12 bytes");
 static_assert(sizeof(ChassisCommand) == 8, "ChassisCommand must be 8 bytes");
 static_assert(sizeof(GimbalCommand) == 20, "GimbalCommand must be 20 bytes");
 static_assert(offsetof(Message, received_at) == kPdoBytes, "RxPDO wire format must be 256 bytes");

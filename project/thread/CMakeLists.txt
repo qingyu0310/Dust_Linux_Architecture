@@ -12,7 +12,10 @@ if(CONFIG_TRD_TEST)
 endif()
 
 if(CONFIG_TRD_ETHERCAT)
-    target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ethercat/trd_ethercat.cpp)
+    target_sources(dust_app PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/ethercat/trd_ethercat.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/ethercat/ecat_app.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/ethercat/ecat_boot.cpp)
     target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ethercat)
 endif()
 

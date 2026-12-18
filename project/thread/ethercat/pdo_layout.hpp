@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include "topic/boot_state/boot_state.hpp"
 #include "topic/chassis/chassis.hpp"
 #include "topic/ecat_rx_pdo/ecat_rx_pdo.hpp"
 #include "topic/ecat_tx_pdo/ecat_tx_pdo.hpp"
@@ -33,19 +34,32 @@ using topic::ecat_tx_pdo::ChassisCommand;
 using topic::ecat_tx_pdo::CommandHeader;
 using topic::ecat_tx_pdo::GimbalCommand;
 using topic::ecat_tx_pdo::kPdoBytes;
+using topic::boot_state::NodeMode;
+using topic::boot_state::BootState;
 
 constexpr uint32_t kFeedbackMagic = 0x31424450;  // "PDB1"，小端读为 50 44 42 31
 
 #pragma pack(push, 1)
 
 /**
- * @brief TxPDO 反馈头（偏移 0，12 B）
+ * @brief TxPDO 反馈头（偏移 0，16 B，前 10 B 与 Bootloader 对齐）
  */
 struct FeedbackHeader
 {
-    uint32_t magic;                  // 固定 0x31424450（"PDB1"）
-    uint32_t feedback_seq;           // 每 1 ms 自增，溢出回绕
-    uint32_t mcu_tick_us;            // 本帧组帧时刻，MCU 本地 µs
+    uint32_t    magic;          // +0: 固定 0x31424450（"PDB1"）
+    uint32_t    feedback_seq;   // +4: 每 1 ms 自增，溢出回绕
+    NodeMode    node_mode;      // +8: 节点模式（2=App）
+    BootState   boot_state;     // +9: 当前持久化状态
+    uint16_t    reserved;       // +10: 保留对齐
+    uint32_t    mcu_tick_us;    // +12: 本帧组帧时刻，MCU 本地 µs
+};
+
+/**
+ * @brief EtherCAT 256 B 原始过程数据帧（Bootloader 与 APP 共用）
+ */
+struct RawPdo
+{
+    uint8_t bytes[kPdoBytes];
 };
 
 // 帧内偏移（整帧布局归本层，topic 只描述自己那块）
@@ -125,8 +139,9 @@ struct PdoOutputs
 
 #pragma pack(pop)
 
-static_assert(sizeof(FeedbackHeader)    == 12, "FeedbackHeader must be 12 bytes");
-static_assert(sizeof(CommandHeader)     == 11, "CommandHeader must be 11 bytes");
+static_assert(sizeof(FeedbackHeader)    == 16, "FeedbackHeader must be 16 bytes");
+static_assert(sizeof(CommandHeader)     == 12, "CommandHeader must be 12 bytes");
+static_assert(sizeof(RawPdo)            == kPdoBytes, "RawPdo must be 256 bytes");
 
 static_assert(sizeof(PdoInputs)         == kPdoBytes, "TxPDO must be 256 bytes");
 static_assert(sizeof(PdoOutputs)        == kPdoBytes, "RxPDO must be 256 bytes");
@@ -137,5 +152,19 @@ static_assert(offsetof(PdoInputs, motor_feedback) == kMotorFeedbackOffset, "DjiM
 static_assert(offsetof(PdoInputs, gimbal_feedback) == kGimbalFeedbackOffset, "GimbalFeedback must start at kGimbalFeedbackOffset");
 static_assert(offsetof(PdoOutputs, chassis_command)  == kMotorCommandOffset, "chassis command must start at kMotorCommandOffset");
 static_assert(offsetof(PdoOutputs, gimbal_command) == kGimbalCommandOffset, "GimbalCommand must start at kGimbalCommandOffset");
+
+namespace app
+{
+void Reset();                                                            // 重置 APP 会话状态
+void BuildTx(RawPdo& out);                                               // 组 APP RxPDO
+void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc); // 处理 APP TxPDO
+} // namespace app
+
+namespace boot
+{
+void Reset();                                                            // 重置 Bootloader 会话状态
+void BuildTx(RawPdo& out);                                               // 组 Bootloader RxPDO
+void HandleRx(const RawPdo& in);                                         // 处理 Bootloader TxPDO
+} // namespace boot
 
 } // namespace thread::ethercat

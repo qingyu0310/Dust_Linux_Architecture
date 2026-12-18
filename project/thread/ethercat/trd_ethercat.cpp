@@ -1,105 +1,67 @@
 /**
  * @file trd_ethercat.cpp
  * @author qingyu
- * @brief EtherCAT 周期线程 —— 建链、上位机 PDO 协议 v1 双向收发与电机命令下发
- * @version 4.21
- * @date 2026-12-11
+ * @brief EtherCAT 周期线程 —— 建链、公共头模式识别与故障恢复（APP/Bootloader 收发分置于 ecat_app/ecat_boot）
+ * @version 5.0
+ * @date 2026-12-18
  *
  * @copyright Copyright (c) 2026
- *
  */
 
+#include <cstring>
 #include "Init_entry.hpp"
 #include "log.hpp"
 #include "thread.hpp"
 #include "pdo_layout.hpp"
-#include "topic/chassis/chassis.hpp"
-#include "topic/gimbal/gimbal.hpp"
-#include "topic/imu/imu.hpp"
 #include "drivers/communication/ethercat/ecat.hpp"
 
 namespace thread::ethercat
 {
 
 using namespace drivers::ethercat;
-using namespace topic;
+using topic::boot_state::CommonTxHeader;
+using topic::boot_state::kBootFeedbackMagic;
+using topic::boot_state::NodeMode;
 
 static init::Thread thread_ {};
 
-static Config config_ {};   						                                 // 主站配置：网口 enp3s0，在 thread_init 里填
-static Ecat<PdoOutputs, PdoInputs> ecat_ {};
+static Config config_ {};                                   // 主站配置：网口 enp3s0，在 thread_init 里填
+static Ecat<RawPdo, RawPdo> ecat_ {};
 
-static Subscriber<chassis::Command> chassis_sub_ {chassis::sub_ }; 		// 命令订阅者（过期判定在 Channel 内）
-static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::sub_  };   		// 云台命令订阅者
-
-static bool feedback_invalid_ = false;  			                                 // 上一帧反馈是否校验失败（只用于跳变日志）
+static bool     feedback_invalid_ = false;                  // 上一帧反馈是否校验失败（只用于跳变日志）
+static NodeMode current_mode_     = NodeMode::Unknown;      // 当前识别到的下位机模式
 
 /**
- * @brief 组一帧 RxPDO 并发送
- *
- * 命令时效由通道判定：Empty / Expired 时四路电流归零。
+ * @brief 清空当前节点模式并重置 Bootloader / APP 会话状态
+ */
+static void ResetModeSessions()
+{
+    current_mode_ = NodeMode::Unknown;
+    boot::Reset();
+    app::Reset();
+}
+
+/**
+ * @brief 组一帧 RxPDO 并发送（按当前节点模式分派 Bootloader / APP）
  *
  * @return true=帧已提交
  */
 static bool Tx()
 {
-    chassis::Command chassis_pub {};
-    gimbal::Command  gimbal_pub  {};
-
-	bool chassis_fresh;
-	bool gimbal_fresh;
-
-	{
-		chassis_fresh = chassis_sub_.TakeLatest(chassis_pub) == Take::Ok;
-		if (!chassis_fresh)
-		{
-			chassis_pub = {};  // 从未收到或已过期：四路归零
-			DUST_LOG_DBG("ecat_tx_chassis", "no fresh chassis command, current zeroed");
-		}
-	}
-
-	{
-		gimbal_fresh = gimbal_sub_.TakeLatest(gimbal_pub) == Take::Ok;
-		if (!gimbal_fresh)
-		{
-			// 力矩按通道时效归零；命令状态不随超时清零，保持到下一次下达
-			for (uint8_t i = 0; i < kGimbalCount; ++i)
-			{
-				gimbal_pub.torque[i] = 0.0f;
-			}
-
-			DUST_LOG_DBG("ecat_tx_gimbal", "no fresh gimbal command, torque zeroed");
-		}
-	}
-
-    auto& outputs = ecat_.OutputsRef();
-    outputs = {};
-    outputs.Fill(chassis_pub, gimbal_pub);
-
-    DUST_LOG_DBG("ecat_tx_header",
-                 "magic=0x%08x len=%u flags=%u compute_us=%u",
-                 static_cast<unsigned>(outputs.header.magic), static_cast<unsigned>(outputs.header.byte_length),
-                 outputs.header.flags ? 1U : 0U, static_cast<unsigned>(outputs.header.compute_time_us));
-
-    DUST_LOG_DBG("ecat_tx_command",
-                 "fresh=%u current=%d/%d/%d/%d",
-                 chassis_fresh ? 1U : 0U,
-                 static_cast<int>(outputs.chassis_command.current[0]), static_cast<int>(outputs.chassis_command.current[1]),
-                 static_cast<int>(outputs.chassis_command.current[2]), static_cast<int>(outputs.chassis_command.current[3]));
-
-    DUST_LOG_DBG("ecat_tx_gimbal",
-                 "fresh=%u torque=%.2f/%.2f/%.2f/%.2f cmd=%u/%u/%u/%u",
-                 gimbal_fresh ? 1U : 0U,
-                 static_cast<double>(outputs.gimbal_command.torque[0]), static_cast<double>(outputs.gimbal_command.torque[1]),
-                 static_cast<double>(outputs.gimbal_command.torque[2]), static_cast<double>(outputs.gimbal_command.torque[3]),
-                 static_cast<unsigned>(outputs.gimbal_command.cmd[0]), static_cast<unsigned>(outputs.gimbal_command.cmd[1]),
-                 static_cast<unsigned>(outputs.gimbal_command.cmd[2]), static_cast<unsigned>(outputs.gimbal_command.cmd[3]));
+    if (current_mode_ == NodeMode::Bootloader)
+    {
+        boot::BuildTx(ecat_.OutputsRef());
+    }
+    else
+    {
+        app::BuildTx(ecat_.OutputsRef());
+    }
 
     return ecat_.Send();
 }
 
 /**
- * @brief 收一帧 TxPDO，推进会话并发布反馈
+ * @brief 收一帧 TxPDO，按公共头分发到 Bootloader 或 APP 处理
  *
  * @return true=读成功（业务包无效也算成功，不重建链路）
  */
@@ -110,102 +72,56 @@ static bool Rx()
         return false;
     }
 
-    const PdoInputs& inputs = ecat_.InputsRef();
+    CommonTxHeader common {};
+    std::memcpy(&common, &ecat_.InputsRef(), sizeof(common));
 
-    if (!inputs.Accept())
+    if (common.magic == kBootFeedbackMagic && common.node_mode == NodeMode::Bootloader)
     {
-        if (!feedback_invalid_)
+        if (feedback_invalid_)
         {
-            DUST_LOG_WRN("ecat: feedback rejected magic=0x%08x expected=0x%08x", static_cast<unsigned>(inputs.header.magic), static_cast<unsigned>(kFeedbackMagic));
+            DUST_LOG_OK("ecat: feedback valid again magic=0x%08x", static_cast<unsigned>(common.magic));
+            feedback_invalid_ = false;
         }
-        feedback_invalid_ = true;
-		
-        return true;  // 业务包错误只丢这一帧
+        if (current_mode_ != NodeMode::Bootloader)
+        {
+            app::Reset();
+            current_mode_ = NodeMode::Bootloader;
+        }
+
+        boot::HandleRx(ecat_.InputsRef());
+
+        return true;
     }
-    if (feedback_invalid_)
+
+    if (common.magic == kFeedbackMagic && common.node_mode == NodeMode::App)
     {
-        DUST_LOG_OK("ecat: feedback valid again magic=0x%08x", static_cast<unsigned>(inputs.header.magic));
-        feedback_invalid_ = false;
+        if (feedback_invalid_)
+        {
+            DUST_LOG_OK("ecat: feedback valid again magic=0x%08x", static_cast<unsigned>(common.magic));
+            feedback_invalid_ = false;
+        }
+        if (current_mode_ != NodeMode::App)
+        {
+            boot::Reset();
+            current_mode_ = NodeMode::App;
+        }
+
+        app::HandleRx(ecat_.InputsRef(), ecat_.LastWkc(), ecat_.ExpectedWkc());
+        
+        return true;
     }
 
-	{
-		chassis::Feedback feedback {};
-		feedback.Fill(inputs.remote, inputs.motor_feedback);
-		chassis::pub_.Publish(feedback);
-	}
+    if (!feedback_invalid_)
+    {
+        DUST_LOG_WRN("ecat: feedback rejected magic=0x%08x mode=%u", static_cast<unsigned>(common.magic), static_cast<unsigned>(common.node_mode));
+    }
+    feedback_invalid_ = true;
 
-	{
-		gimbal::Feedback gimbal_feedback {};
-    	gimbal_feedback.Fill(inputs.remote, inputs.imu, inputs.gimbal_feedback);
-   		gimbal::pub_.Publish(gimbal_feedback);
-	}
-    
-	{
-		topic::imu::Raw raw {};
-		raw.source_seq     = inputs.imu.source_seq;
-		raw.sample_tick_us = inputs.imu.sample_tick_us;
-
-		for (uint8_t i = 0; i < 3; ++i)
-		{
-			raw.gyro[i]  = inputs.imu.gyro[i];
-			raw.accel[i] = inputs.imu.accel[i];
-		}
-
-		topic::imu::pub_.Publish(raw);   // 原始量交给 IMU 线程，ecat 不做解算
-	}
-    
-    const auto& header 			= inputs.header;
-    const auto& remote 			= inputs.remote;
-    const auto& imu       			= inputs.imu;
-    const auto& motor  	= inputs.motor_feedback;
-	const auto& gimbal_motor = inputs.gimbal_feedback;
-
-    DUST_LOG_DBG("ecat_header",
-                 "seq=%u tick_us=%u wkc=%u/%u",
-                 static_cast<unsigned>(header.feedback_seq), static_cast<unsigned>(header.mcu_tick_us),
-                 static_cast<unsigned>(ecat_.LastWkc()), static_cast<unsigned>(ecat_.ExpectedWkc()));
-
-    DUST_LOG_DBG("ecat_remote",
-                 "seq=%u tick_us=%u axis=%.3f/%.3f/%.3f/%.3f ctrl=0x%04x protocol=%u status=0x%02x",
-                 static_cast<unsigned>(remote.source_seq), static_cast<unsigned>(remote.sample_tick_us),
-                 static_cast<double>(remote.axis[0]), static_cast<double>(remote.axis[1]),
-                 static_cast<double>(remote.axis[2]), static_cast<double>(remote.axis[3]),
-                 static_cast<unsigned>(remote.controls), static_cast<unsigned>(remote.protocol),
-                 static_cast<unsigned>(remote.status));
-
-    DUST_LOG_DBG("ecat_imu",
-                 "seq=%u tick_us=%u gyro=%.2f/%.2f/%.2f accel=%.2f/%.2f/%.2f",
-                 static_cast<unsigned>(imu.source_seq), static_cast<unsigned>(imu.sample_tick_us),
-                 static_cast<double>(imu.gyro[0]), static_cast<double>(imu.gyro[1]), static_cast<double>(imu.gyro[2]),
-                 static_cast<double>(imu.accel[0]), static_cast<double>(imu.accel[1]), static_cast<double>(imu.accel[2]));
-
-    DUST_LOG_DBG("ecat_chassis",
-                 "omega=%.2f/%.2f/%.2f/%.2f current=%.2f/%.2f/%.2f/%.2f status=0x%04x/0x%04x/0x%04x/0x%04x",
-                 static_cast<double>(motor[0].omega), static_cast<double>(motor[1].omega),
-                 static_cast<double>(motor[2].omega), static_cast<double>(motor[3].omega),
-                 static_cast<double>(motor[0].current), static_cast<double>(motor[1].current),
-                 static_cast<double>(motor[2].current), static_cast<double>(motor[3].current),
-                 static_cast<unsigned>(motor[0].status), static_cast<unsigned>(motor[1].status),
-                 static_cast<unsigned>(motor[2].status), static_cast<unsigned>(motor[3].status));
-
-    DUST_LOG_DBG("ecat_gimbal",
-                 "st=%u/%u/%u/%u pos=%.3f/%.3f/%.3f/%.3f omega=%.2f/%.2f/%.2f/%.2f torque=%.2f/%.2f/%.2f/%.2f",
-                 static_cast<unsigned>(gimbal_motor[0].status), static_cast<unsigned>(gimbal_motor[1].status),
-                 static_cast<unsigned>(gimbal_motor[2].status), static_cast<unsigned>(gimbal_motor[3].status),
-                 static_cast<double>(gimbal_motor[0].position), static_cast<double>(gimbal_motor[1].position),
-                 static_cast<double>(gimbal_motor[2].position), static_cast<double>(gimbal_motor[3].position),
-                 static_cast<double>(gimbal_motor[0].omega), static_cast<double>(gimbal_motor[1].omega),
-                 static_cast<double>(gimbal_motor[2].omega), static_cast<double>(gimbal_motor[3].omega),
-                 static_cast<double>(gimbal_motor[0].torque), static_cast<double>(gimbal_motor[1].torque),
-                 static_cast<double>(gimbal_motor[2].torque), static_cast<double>(gimbal_motor[3].torque));
-
-    return true;
+    return true;  // 业务包错误只丢这一帧
 }
 
 /**
  * @brief 任务单拍：发一帧、收一帧
- *
- * 只走正常路径，失败一律返回 Retry，处置交给 OnRetry。
  *
  * @param context 未使用
  * @return Continue=本拍完成；Retry=交给 OnRetry 处置
@@ -238,8 +154,8 @@ static init::Thread::TaskResult Task(void* context)
 /**
  * @brief 链路故障处置：先尝试原地恢复，恢复不了再重建链路
  *
- * 从站退 SAFE-OP 只是输出了停，链路还在，`Recover()` 确认错误位后重新请求 OP，
- * 比拆链重建快得多；只有链路真断了（读不到 AL 状态）才 `Close` + `Init`。
+ * 从站退 SAFE-OP 只是输出停了，链路还在，`Recover()` 比拆链重建快得多；
+ * 只有链路真断了（如 Bootloader 跳转 APP 引起断链）才 `Close` + `Init`。
  *
  * @param error   框架构造的异常
  * @param thread  出故障的线程，本钩子不使用
@@ -260,6 +176,7 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
 
     DUST_LOG_WRN("ecat: recover failed, rebuilding link");
 
+    ResetModeSessions();
     ecat_.Close();
 
     try

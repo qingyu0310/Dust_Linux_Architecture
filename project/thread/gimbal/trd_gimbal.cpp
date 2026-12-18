@@ -37,7 +37,6 @@ constexpr float kSmallYawTargetDeg    = 0.0f;    				// 小 yaw 初始目标（�
 constexpr float kPitchUpTargetDeg     = 0.0f;    				// 上 pitch 初始目标（度）
 constexpr float kPitchDownTargetDeg   = 45.0f;   				// 下 pitch 初始目标（度）
 
-static uint8_t  shell_cmd_            = 0;                     	// 1 = 持续给电机发失能命令
 static float    target_big_yaw_deg_   = kBigYawTargetDeg;      	// 大 yaw 目标角（度）
 static float    target_small_yaw_deg_ = kSmallYawTargetDeg;    	// 小 yaw 目标角（度）
 static float    target_down_deg_      = kPitchDownTargetDeg;   	// 下 pitch 目标角（度）
@@ -47,6 +46,8 @@ static float    dither_small_yaw_     = 0.0f;                  	// 小 yaw 环�
 static float    dither_down_     	  = 0.0f;                  	// 下 pitch 环内力矩叠加 N·m
 
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
+
+static uint8_t  shell_cmd_  = 0;                     	        // 1 = 持续给电机发失能命令
 
 static std::mutex var_mutex_;
 static bool       have_last_tick_ = false;                  	// 是否已有上一拍
@@ -248,9 +249,9 @@ bool thread_init()
         return false;
     }
 
-    gimbal_.SetTarget(Slot::BigYaw, kBigYawTargetDeg * kDegToRad);
-    gimbal_.SetTarget(Slot::SmallYaw, kSmallYawTargetDeg * kDegToRad);
-    gimbal_.SetTarget(Slot::UpPitch, kPitchUpTargetDeg * kDegToRad);
+    gimbal_.SetTarget(Slot::BigYaw,    kBigYawTargetDeg    * kDegToRad);
+    gimbal_.SetTarget(Slot::SmallYaw,  kSmallYawTargetDeg  * kDegToRad);
+    gimbal_.SetTarget(Slot::UpPitch,   kPitchUpTargetDeg   * kDegToRad);
     gimbal_.SetTarget(Slot::DownPitch, kPitchDownTargetDeg * kDegToRad);
 
     return true;
