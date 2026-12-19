@@ -130,6 +130,12 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
         }
     }
 
+    // 正在请求下位机切回 Bootloader 烧录，不下发业务反馈，避免云台/底盘报电机未上电/失能
+    if (reset_to_boot_)
+    {
+        return;
+    }
+
     {
         chassis::Feedback feedback {};
         feedback.Fill(inputs.remote, inputs.motor_feedback);
