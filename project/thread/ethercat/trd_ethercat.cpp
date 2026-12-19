@@ -10,6 +10,7 @@
 
 #include <cstring>
 #include "Init_entry.hpp"
+#include "init/signal_handler.hpp"
 #include "log.hpp"
 #include "thread.hpp"
 #include "pdo_layout.hpp"
@@ -203,13 +204,16 @@ bool thread_init()
 {
     config_.interface_name = "enp3s0";
 
-    while (!ecat_.Init(config_))
+    while (!init::SignalStopRequested() && !ecat_.Init(config_))
     {
         DUST_LOG_ERR("ecat: init failed, retry in 1000 ms");
-        std::this_thread::sleep_for(DUST_MSEC(1000));
+        for (int i = 0; i < 10 && !init::SignalStopRequested(); ++i)
+        {
+            std::this_thread::sleep_for(DUST_MSEC(100));
+        }
     }
 
-    return true;
+    return !init::SignalStopRequested();
 }
 
 /**
