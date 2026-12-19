@@ -356,3 +356,9 @@ YAML 以当前工作目录为基准解析，**从仓库根运行**即可找到 `
 | [子架构部署与父架构功能补齐规划](doc/子架构部署与父架构功能补齐规划.md) | 从视觉子架构到当前骨架的部署与补齐记录 |
 | [驱动层说明](drivers/README.md) | drivers 层边界、三类通讯形态与新增驱动四步 |
 | [构建脚本说明](cmd/build/README.md) | `dust` / `build.sh` / `run.sh` 参数 |
+
+---
+
+## 版权与开源协议
+
+本项目采用 [MIT License](LICENSE) 开源协议，版权归 `Copyright (c) 2026 qingyu` 所有。
