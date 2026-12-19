@@ -70,7 +70,7 @@ run_build() {
 sync_firmware() {
     local api_url="https://api.github.com/repos/${FW_REPO}/releases/latest"
     local json=""
-    if ! json="$(curl -fsSL -m "${PROBE_TIMEOUT}" -H "Accept: application/vnd.github+json" "${api_url}" 2>/dev/null)"; then
+    if ! json="$(curl -4 -fsSL -m "${PROBE_TIMEOUT}" -H "Accept: application/vnd.github+json" "${api_url}" 2>/dev/null)"; then
         echo "[auto] 警告: 检测下位机 Release 超时或网络不可达，保留本地固件" >&2
         return 0
     fi
@@ -113,7 +113,7 @@ print(f"{rel_id}\t{tag}\t{updated}\t{url}")
     mkdir -p "${FW_DIR}"
     local tmp_bin="${FW_BIN}.tmp"
     echo "[auto] 发现下位机新固件 Release (${tag})，正在下载 zephyr.bin (超时 ${PULL_TIMEOUT}s)..."
-    if curl -fsSL -m "${PULL_TIMEOUT}" -o "${tmp_bin}" "${dl_url}" && [[ -s "${tmp_bin}" ]]; then
+    if curl -4 --http1.1 --retry 2 --retry-delay 1 -fsSL -m "${PULL_TIMEOUT}" -o "${tmp_bin}" "${dl_url}" && [[ -s "${tmp_bin}" ]]; then
         mv -f "${tmp_bin}" "${FW_BIN}"
         printf '%s\n' "${new_key}" > "${FW_META}"
         echo "[auto] 固件已更新至 ${FW_BIN} (${tag})"
