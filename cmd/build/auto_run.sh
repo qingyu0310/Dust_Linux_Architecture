@@ -148,6 +148,9 @@ fi
 
 LOCAL_SHA="$(git -C "${ROOT}" rev-parse HEAD)"
 SSH_CMD="ssh -o ConnectTimeout=${PROBE_TIMEOUT} -o BatchMode=yes"
+if command -v nc >/dev/null 2>&1 && timeout 1s bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/7897' 2>/dev/null; then
+    SSH_CMD="${SSH_CMD} -o ProxyCommand=\"nc -X connect -x 127.0.0.1:7897 %h %p\""
+fi
 
 echo "[auto] 检测远端版本 (${REMOTE}/${BRANCH}, 探针超时 ${PROBE_TIMEOUT}s)..."
 REMOTE_LINE=""
