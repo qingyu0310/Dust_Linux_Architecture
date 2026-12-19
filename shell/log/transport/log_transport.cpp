@@ -13,18 +13,40 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace debug
 {
 
+LogTransport::~LogTransport()
+{
+    if (log_fd_ >= 0)
+    {
+        ::close(log_fd_);
+        log_fd_ = -1;
+    }
+}
+
 /**
- * @brief 初始化发送状态
+ * @brief 初始化发送状态并重新打开 /tmp/dust.log 镜像
  */
 void LogTransport::Reset()
 {
     error_ = 0;
     std::clearerr(stderr);
+
+    if (log_fd_ >= 0)
+    {
+        ::close(log_fd_);
+        log_fd_ = -1;
+    }
+    log_fd_ = ::open("/tmp/dust.log", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (log_fd_ >= 0)
+    {
+        ::fchmod(log_fd_, 0666);   // sudo 运行时确保普通用户脚本可读
+    }
 }
 
 /**
@@ -61,7 +83,14 @@ bool LogTransport::Write(const char* text, size_t size)
  */
 bool LogTransport::Send(const TxFrame& frame)
 {
-    return Write(frame.data.data(), std::strlen(frame.data.data()));
+    const char*  text = frame.data.data();
+    const size_t size = std::strlen(text);
+    if (log_fd_ >= 0 && size > 0)
+    {
+        const ssize_t written = ::write(log_fd_, text, size);
+        (void)written;
+    }
+    return Write(text, size);
 }
 
 } // namespace debug

@@ -95,6 +95,17 @@ public:
     }
 
     /**
+     * @brief 在线更新关节零位偏置（标定用）
+     * @param zero_offset 新的关节系零位 rad
+     */
+    void SetZeroOffset(float zero_offset) { config_.zero_offset = zero_offset; }
+
+    /**
+     * @brief 读取当前关节零位偏置 rad
+     */
+    float ZeroOffset() const { return config_.zero_offset; }
+
+    /**
      * @brief 驱动系反馈 → 关节系量测
      * @param raw 原始反馈
      * @return 关节系位置/角速度（方向已对齐、零位已扣）

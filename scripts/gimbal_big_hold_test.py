@@ -96,28 +96,34 @@ def main() -> int:
     if args.analyze_only is not None:
         start_line = args.analyze_only
     else:
-        probe_start = line_count(args.log)
+        probe_start = line_count(args.log) + 1
         send_ipc(args.sock, ["log on gimbal_yaw"])
         time.sleep(0.35)
         send_ipc(args.sock, ["log off gimbal_yaw"])
         time.sleep(0.1)
         probe_rows = parse_logs(args.log, probe_start)
         if not probe_rows:
-            print("未读到 gimbal_yaw 日志，请确认程序用 | tee /tmp/dust.log 或已有日志输出。", file=sys.stderr)
+            print("未读到 gimbal_yaw 日志，请确认 dust 正在运行且云台已使能。", file=sys.stderr)
             return 1
         yaw0 = probe_rows[-1]["imu_yaw"]
         big0 = probe_rows[-1]["big_j"]
-        print(f"基准世界角 yaw0 = {yaw0:+.2f}°，大 yaw 原位 big0 = {big0:+.2f}°")
+        sm0 = probe_rows[-1]["sm_j"]
+        yaw_center = wrap_deg(yaw0 - sm0)
+        print(f"基准世界角 yaw0 = {yaw0:+.2f}°，sm0 = {sm0:+.2f}°，大 yaw 原位 big0 = {big0:+.2f}°（回中基准 {yaw_center:+.2f}°）")
 
-        start_line = line_count(args.log)
+        if abs(sm0) > 1.0:
+            send_ipc(args.sock, [f"var set gimbal_target_small_yaw {yaw_center:.2f}"])
+            time.sleep(0.6)
+
+        start_line = line_count(args.log) + 1
         try:
             send_ipc(args.sock, ["log on gimbal_yaw"])
             for off in offsets:
-                tgt = wrap_deg(yaw0 + off)
-                print(f"  → 目标世界角 {tgt:+.2f}°（偏移 {off:+.0f}°），观测 {args.dwell:.1f}s …")
+                tgt = wrap_deg(yaw_center + off)
+                print(f"  → 目标世界角 {tgt:+.2f}°（相对 sm=0 偏移 {off:+.0f}°），观测 {args.dwell:.1f}s …")
                 send_ipc(args.sock, [f"var set gimbal_target_small_yaw {tgt:.2f}"])
                 time.sleep(args.dwell)
-            send_ipc(args.sock, [f"var set gimbal_target_small_yaw {yaw0:.2f}"])
+            send_ipc(args.sock, [f"var set gimbal_target_small_yaw {yaw_center:.2f}"])
         finally:
             try:
                 send_ipc(args.sock, ["log off gimbal_yaw"])

@@ -32,18 +32,18 @@ using Slot = modules::gimbal::Slot;
 constexpr modules::gimbal::BigYaw::Config kBigYawConfig
 {
     { "big_yaw", -1.0f, 0.0f, 7.0f },
-    { 16.00f,   1.90f    },                                     // LQR K=[角度项, 角速度项]（ζ≈0.95 临界阻尼消协同回弹，k1=16 仍保 <1° 抗带偏）
-     8.0f,                                                      // eso_bandwidth rad/s（避免高速大跳时 z3 过冲）
+    { 13.50f,   1.45f    },                                     // LQR K=[角度项, 角速度项]（略提刚度，维持 kd=1.45 防自激）
+     5.5f,                                                      // eso_bandwidth rad/s（减缓大行程时 z3 积分过冲）
      15.873f,                                                   // eso_b0 = 1 / 0.063
      0.05f,                                                     // speed_thresh
      0.05f * kDegToRad,                                         // deadband：0.05° 误差死区（紧回位）
      1.0f,                                                      // freeze_div
-     12.5f,                                                     // notch_hz
-     2.5f,                                                      // notch_q
+     58.0f,                                                     // notch_hz（对准 58 Hz 高频自激峰）
+     1.2f,                                                      // notch_q（拓宽陷波覆盖 55~62 Hz 张紧模态）
      30.0f,                                                     // omega_lpf_hz（30 Hz 低通压 12-bit 量化，支撑 kd=1.90 不震荡）
      0.25f,                                                     // fric_coulomb（c/ws=0.50 < kd=1.90）
      0.5f,                                                      // fric_smooth
-     0.80f,                                                     // ff_vel（温和速度前馈，避免高速冲过头）
+     0.30f,                                                     // ff_vel（下调速度前馈，抑制到位前过冲）
      0.0f,                                                      // ff_react（先清零对比：刚才 +0.85 反把大 yaw 往前推了 +3.4°）
 };
 
@@ -51,7 +51,7 @@ constexpr modules::gimbal::BigYaw::Config kBigYawConfig
 constexpr modules::gimbal::SmallYaw::Config kSmallYawConfig
 {
     { "small_yaw", 1.0f,  8.25f * kDegToRad, 7.0f },
-    { 6.00f, 0.39f },                                           // LQR K=[角度项, 角速度项]（略提刚度压掉最后 1° 残差，维持同阻尼防超调）
+    { 8.00f, 0.45f },                                           // LQR K=[角度项, 角速度项]（提高刚度压跟踪滞后，同步补阻尼防超调）
      7.0f,                                                      // eso_bandwidth（7 rad/s 平衡消静差速度与大阶跃过冲）
      947.867f,                                                  // eso_b0 = 1 / 0.001055
     -45.0f * kDegToRad,
@@ -66,7 +66,7 @@ constexpr modules::gimbal::SmallYaw::Config kSmallYawConfig
 // 下 pitch 控制器参数：基于辨识模型 (J≈0.114, c≈0.81) 按过阻尼 ζ=1.15, ωn=15 整定
 constexpr modules::gimbal::PitchDown::Config kPitchDownConfig
 {
-    { "down_pitch", -1.0f, -65.40f * kDegToRad, 7.0f },   		// motor：方向/零位/力矩上限
+    { "down_pitch", -1.0f, -65.40f * kDegToRad, 27.0f },  		// motor：方向/零位/力矩上限
      26.0f,                    									// kp（J·ωn² ≈ 25.7）
      25.0f,                    									// ki（消除静摩擦残差，防过冲）
      6.0f,                     									// kd（加大阻尼，抑制下行越限）

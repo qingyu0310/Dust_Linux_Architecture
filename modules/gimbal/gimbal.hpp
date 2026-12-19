@@ -83,9 +83,15 @@ public:
 
     /**
      * @brief 设置调试命令
-     * @param cmd 0=正常 1=失能（零力矩） 2=设置零点（零力矩）
+     * @param cmd 0=正常 1=失能（零力矩） 2=小 yaw 自动碰限位标定零点
      */
     void SetShellCmd(uint8_t cmd);
+
+    /**
+     * @brief 读取当前调试命令（线程安全）
+     * @return 0=正常 1=失能 2=小 yaw 自动碰限位标定零点
+     */
+    uint8_t ShellCmd() const;
 
     /**
      * @brief 设置目标角（线程安全；仅 UpPitch / DownPitch 生效）
@@ -156,6 +162,12 @@ public:
 
 private:
     void ResetAll();
+    void StepSmallYawCalib(const motor::Feedback& big_raw,
+                           const motor::Feedback& small_raw,
+                           const motor::Joint& big_joint,
+                           const motor::Joint& small_joint,
+                           float dt,
+                           Output& out);
 
     /**
      * @brief 两轴按槽位顺序遍历（void 操作用）
@@ -185,16 +197,32 @@ private:
         }
     }
 
+    enum class CalibPhase : uint8_t
+    {
+        Idle       = 0,   // 未在标定
+        SeekPos    = 1,   // 轻推向正限位
+        SeekNeg    = 2,   // 轻推向负限位
+        ReturnZero = 3,   // 标定完成，回正到新零点后自动退出
+    };
+
     YawCoop   yaw_coop_   {};   // 大小 yaw 协同分配器（小 yaw 优先）
     BigYaw    big_yaw_    {};   // 大 yaw
     SmallYaw  small_yaw_  {};   // 小 yaw
     PitchUp   pitch_up_   {};   // 上 pitch
     PitchDown pitch_down_ {};   // 下 pitch
 
-    std::mutex control_mutex_;                 // 保护下面五个 shell 可写量
-    uint8_t    shell_cmd_         = 0;         // 0=正常 1=失能 2=设置零点
+    mutable std::mutex control_mutex_;         // 保护下面几个 shell 可写量
+    uint8_t    shell_cmd_         = 0;         // 0=正常 1=失能 2=小 yaw 自动碰限位标定零点
     bool       over_torque_latch_ = false;     // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
     uint16_t   sat_frames_[kSlotCount] {};     // 各轴连续满幅饱和拍数
+
+    CalibPhase calib_phase_        = CalibPhase::Idle;
+    float      calib_big_target_   = 0.0f;      // 标定期间锁定的大 yaw 关节角 rad
+    float      calib_small_target_ = 0.0f;      // 标定期间慢速递增的小 yaw 目标角 rad
+    float      calib_timer_        = 0.0f;      // 当前阶段总计时 s
+    float      calib_stall_timer_ = 0.0f;      // 顶住限位零速保持计时 s
+    float      calib_pos_raw_     = 0.0f;      // 正限位原始电机角 rad
+    float      calib_neg_raw_     = 0.0f;      // 负限位原始电机角 rad
 
     float      target_big_yaw_    = 0.0f;      // 大 yaw 目标 rad
     float      target_small_yaw_  = 0.0f;      // 小 yaw 目标 rad

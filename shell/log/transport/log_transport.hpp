@@ -33,13 +33,15 @@ namespace debug
 class LogTransport
 {
 public:
-    void Reset();                       // 重置发送故障；仅在初始化时调用
+    ~LogTransport();
+    void Reset();                       // 重置发送故障并打开 /tmp/dust.log 镜像；仅在初始化时调用
     bool SupportsColor() const;         // stderr 是否为终端
-    bool Send(const TxFrame& frame);    // 输出一帧日志
+    bool Send(const TxFrame& frame);    // 输出一帧日志（同步镜像到 /tmp/dust.log）
     bool Write(const char* text, size_t size);  // 输出裸字节（供编辑层重绘）
 
 private:
-    int error_ = 0;                     // 0=正常；非零=首次后端故障
+    int error_  = 0;                    // 0=正常；非零=首次后端故障
+    int log_fd_ = -1;                   // /tmp/dust.log 镜像文件描述符（供外部脚本读取）
 };
 
 } // namespace debug

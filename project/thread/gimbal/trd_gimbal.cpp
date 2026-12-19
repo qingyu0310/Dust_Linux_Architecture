@@ -47,7 +47,7 @@ static float    dither_down_     	  = 0.0f;                  	// 下 pitch 环�
 
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
-static uint8_t  shell_cmd_  = 0;                     	        // 0=正常 1=持续发失能命令 2=持续发设置零点命令
+static uint8_t  shell_cmd_  = 0;                     	        // 0=正常 1=持续发失能命令 2=小 yaw 自动碰限位标定零点
 
 static std::mutex var_mutex_;
 static bool       have_last_tick_ = false;                  	// 是否已有上一拍
@@ -128,6 +128,15 @@ static init::Thread::TaskResult Task(void* context)
     GimbalManager::Output out {};
     gimbal_.Tick(feedback_cache_, attitude_cache_, dt, out);
 
+    if (shell_cmd_ == 2 && gimbal_.ShellCmd() == 0)
+    {
+        std::lock_guard<std::mutex> lock(var_mutex_);
+        if (shell_cmd_ == 2 && gimbal_.ShellCmd() == 0)
+        {
+            shell_cmd_ = 0;
+        }
+    }
+
     Publish(out);
 
     if (out.need_retry)
@@ -176,7 +185,7 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
 }
 
 /**
- * @brief shell 设置调试命令（0=正常 1=失能 2=设置零点）
+ * @brief shell 设置调试命令（0=正常 1=失能 2=小 yaw 自动碰限位标定零点）
  */
 static void SetShellCmd(const debug::VarEntry&, double value, void*)
 {
