@@ -206,6 +206,8 @@ bool NeedOtaUpdate()
     }
     if (has_failed_crc_ && fw_crc32_ == failed_crc32_)
     {
+        DUST_LOG_WRN("ecat: skipping firmware crc32=0x%08x (marked failed after rollback; remove firmware/failed.crc32 to retry)",
+                     static_cast<unsigned>(fw_crc32_));
         return false;
     }
     return ota_requested_ || !has_flashed_crc_ || fw_crc32_ != flashed_crc32_;
@@ -220,6 +222,8 @@ bool NeedOtaUpdateForApp(uint32_t mcu_fw_version)
     }
     if (has_failed_crc_ && fw_crc32_ == failed_crc32_)
     {
+        DUST_LOG_WRN("ecat: skipping firmware crc32=0x%08x (marked failed after rollback; remove firmware/failed.crc32 to retry)",
+                     static_cast<unsigned>(fw_crc32_));
         return false;
     }
     if (has_fw_tag_ver_ && mcu_fw_version != fw_tag_version_)
