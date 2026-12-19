@@ -30,6 +30,7 @@ static Config config_ {};                                   // 主站配置：�
 static Ecat<RawPdo, RawPdo> ecat_ {};
 
 static bool     feedback_invalid_ = false;                  // 上一帧反馈是否校验失败（只用于跳变日志）
+static bool     retry_logged_     = false;                  // 断链重建期间只打一次错误日志，避免刷屏
 static NodeMode current_mode_     = NodeMode::Unknown;      // 当前识别到的下位机模式
 
 /**
@@ -133,22 +134,32 @@ static init::Thread::TaskResult Task(void* context)
 
     if (!ecat_.IsReady())
     {
-        DUST_LOG_WRN("ecat: task fail: bus not ready");
+        if (!retry_logged_)
+        {
+            DUST_LOG_WRN("ecat: task fail: bus not ready");
+        }
         return init::Thread::TaskResult::Retry;
     }
 
     if (!Tx())
     {
-        DUST_LOG_WRN("ecat: task fail: send failed");
+        if (!retry_logged_)
+        {
+            DUST_LOG_WRN("ecat: task fail: send failed");
+        }
         return init::Thread::TaskResult::Retry;
     }
 
     if (!Rx())
     {
-        DUST_LOG_WRN("ecat: task fail: read failed");
+        if (!retry_logged_)
+        {
+            DUST_LOG_WRN("ecat: task fail: read failed");
+        }
         return init::Thread::TaskResult::Retry;
     }
 
+    retry_logged_ = false;
     return init::Thread::TaskResult::Continue;
 }
 
@@ -168,28 +179,54 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
     (void)thread;
     (void)context;
 
-    DUST_LOG_WRN("ecat: task retry: %s", error.what());
-
-    if (ecat_.Recover())
+    if (!retry_logged_)
     {
+        DUST_LOG_WRN("ecat: task retry: %s", error.what());
+    }
+
+    if (ecat_.IsReady() && ecat_.Recover())
+    {
+        retry_logged_ = false;
         return RecoveryAction::Restart;
     }
 
-    DUST_LOG_WRN("ecat: recover failed, rebuilding link");
+    if (!retry_logged_)
+    {
+        DUST_LOG_WRN("ecat: recover failed, rebuilding link");
+    }
 
     ResetModeSessions();
     ecat_.Close();
 
+    bool ok = false;
     try
     {
-        if (!ecat_.Init(config_))
+        ok = ecat_.Init(config_, retry_logged_);
+        if (!ok && !retry_logged_)
         {
-            DUST_LOG_ERR("ecat: bring-up failed on %s", ecat_.InterfaceName().c_str());
+            DUST_LOG_ERR("ecat: bring-up failed on %s (suppressing repeated retries)", ecat_.InterfaceName().c_str());
         }
     }
     catch (const std::exception& bring_up_error)
     {
-        DUST_LOG_ERR("ecat: bring-up exception: %s", bring_up_error.what());
+        if (!retry_logged_)
+        {
+            DUST_LOG_ERR("ecat: bring-up exception: %s", bring_up_error.what());
+        }
+    }
+
+    if (ok)
+    {
+        if (retry_logged_)
+        {
+            DUST_LOG_OK("ecat: link rebuilt on %s", config_.interface_name.c_str());
+        }
+        retry_logged_ = false;
+    }
+    else
+    {
+        retry_logged_ = true;
+        std::this_thread::sleep_for(DUST_MSEC(100));
     }
 
     return RecoveryAction::Restart;

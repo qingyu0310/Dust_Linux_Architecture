@@ -89,16 +89,17 @@ public:
     /**
      * @brief 建链：打开网口、枚举从站、映射 PDO、全部进入 OP
      *
-     * @param cfg 主站配置
+     * @param cfg   主站配置
+     * @param quiet true=静默重试（仅在从站断链重连期间抑制刷屏日志）
      * @return true=全部从站进入 OP
      */
-    bool Init(const Config& cfg)
+    bool Init(const Config& cfg, bool quiet = false)
     {
         Close();
 
         config_ = cfg;
 
-        return Open() && Discover() && (Enumerate() > 0) && ConfigureSlaves() && ConfigurePdo() && ConfigureDc() && RequestOperational();
+        return Open(quiet) && Discover(quiet) && (Enumerate() > 0) && ConfigureSlaves() && ConfigurePdo() && ConfigureDc() && RequestOperational();
     }
 
     Out&       OutputsRef() { return outputs_; }          // 待发送的输出镜像
@@ -433,7 +434,7 @@ private:
      *
      * @return true=网口已打开
      */
-    bool Open()
+    bool Open(bool quiet = false)
     {
         if (config_.interface_name.empty())
         {
@@ -458,7 +459,10 @@ private:
 
         link_.opened = true;
 
-        DUST_LOG_INF("ecat: interface %s opened, sync_mode=%s rx_timeout=%u us", config_.interface_name.c_str(), SyncModeName(config_.sync_mode), static_cast<unsigned>(config_.rx_timeout_us));
+        if (!quiet)
+        {
+            DUST_LOG_INF("ecat: interface %s opened, sync_mode=%s rx_timeout=%u us", config_.interface_name.c_str(), SyncModeName(config_.sync_mode), static_cast<unsigned>(config_.rx_timeout_us));
+        }
 
         return true;
     }
@@ -466,9 +470,10 @@ private:
     /**
      * @brief 自动递增扫描从站并分配配置站地址
      *
+     * @param quiet true=静默抑制重复探测日志
      * @return true=至少一个从站
      */
-    bool Discover()
+    bool Discover(bool quiet = false)
     {
         auto* ctx = static_cast<ecx_contextt*>(link_.context);
 
@@ -478,17 +483,26 @@ private:
         const int type_wkc   = ecx_BRD(&ctx->port, 0, ECT_REG_TYPE,   sizeof(reg_type),   &reg_type,   EC_TIMEOUTRET3);
         const int alstat_wkc = ecx_BRD(&ctx->port, 0, ECT_REG_ALSTAT, sizeof(reg_alstat), &reg_alstat, EC_TIMEOUTRET3);
 
-        DUST_LOG_INF("ecat: probe BRD type wkc=%d value=0x%04x, alstat wkc=%d value=0x%04x",
-                     type_wkc, static_cast<unsigned>(etohs(reg_type)),
-                     alstat_wkc, static_cast<unsigned>(etohs(reg_alstat)));
+        if (!quiet)
+        {
+            DUST_LOG_INF("ecat: probe BRD type wkc=%d value=0x%04x, alstat wkc=%d value=0x%04x",
+                         type_wkc, static_cast<unsigned>(etohs(reg_type)),
+                         alstat_wkc, static_cast<unsigned>(etohs(reg_alstat)));
+        }
 
         const int found = ecx_config_init(ctx);
 
-        DUST_LOG_INF("ecat: ecx_config_init returned %d, slavecount=%d", found, ctx->slavecount);
+        if (!quiet)
+        {
+            DUST_LOG_INF("ecat: ecx_config_init returned %d, slavecount=%d", found, ctx->slavecount);
+        }
 
         if (found <= 0)
         {
-            DUST_LOG_ERR("ecat: ecx_config_init found %d slaves", found);
+            if (!quiet)
+            {
+                DUST_LOG_ERR("ecat: ecx_config_init found %d slaves", found);
+            }
             return false;
         }
 
