@@ -57,6 +57,9 @@ static bool                 has_flashed_crc_     = false;
 static uint32_t             flashed_crc32_       = 0;              // 已确认成功运行的固件 CRC32
 static bool                 has_failed_crc_      = false;
 static uint32_t             failed_crc32_        = 0;              // 试运行回退过的坏固件 CRC32
+static bool                 has_fw_tag_ver_      = false;
+static uint32_t             fw_tag_version_      = 0;              // release.meta 里解析出的版本号 (major<<16)|(minor<<8)|patch
+static bool                 ota_requested_       = false;          // APP 已通过版本比对请求切回 Bootloader 烧录
 static bool                 trial_pending_       = false;          // 本次刚烧录并跳转，等待 APP 确认
 
 static OtaState             ota_state_           = OtaState::Idle;
@@ -123,6 +126,35 @@ static void WriteHexCrc(const std::string& path, uint32_t val)
     out << buf;
 }
 
+static bool ReadReleaseTagVersion(const std::string& path, uint32_t& out_ver)
+{
+    std::ifstream in(path);
+    if (!in.is_open())
+    {
+        return false;
+    }
+    std::string line;
+    std::getline(in, line);
+    const size_t p1 = line.find('|');
+    const size_t p2 = (p1 != std::string::npos) ? line.find('|', p1 + 1) : std::string::npos;
+    if (p1 == std::string::npos || p2 == std::string::npos)
+    {
+        return false;
+    }
+    std::string tag = line.substr(p1 + 1, p2 - p1 - 1);
+    if (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V'))
+    {
+        tag.erase(0, 1);
+    }
+    unsigned major = 0, minor = 0, patch = 0;
+    if (std::sscanf(tag.c_str(), "%u.%u.%u", &major, &minor, &patch) != 3)
+    {
+        return false;
+    }
+    out_ver = ((major & 0xffu) << 16) | ((minor & 0xffu) << 8) | (patch & 0xffu);
+    return true;
+}
+
 /**
  * @brief 懒加载本地 firmware/zephyr.bin 与已烧录/失败 CRC32 记录
  */
@@ -137,6 +169,7 @@ static void EnsureFirmwareLoaded()
     const std::string dir = FirmwareDir();
     has_flashed_crc_ = ReadHexCrc(dir + "/flashed.crc32", flashed_crc32_);
     has_failed_crc_  = ReadHexCrc(dir + "/failed.crc32", failed_crc32_);
+    has_fw_tag_ver_  = ReadReleaseTagVersion(dir + "/release.meta", fw_tag_version_);
 
     std::ifstream bin(dir + "/zephyr.bin", std::ios::binary | std::ios::ate);
     if (!bin.is_open())
@@ -175,7 +208,30 @@ bool NeedOtaUpdate()
     {
         return false;
     }
+    return ota_requested_ || !has_flashed_crc_ || fw_crc32_ != flashed_crc32_;
+}
+
+bool NeedOtaUpdateForApp(uint32_t mcu_fw_version)
+{
+    EnsureFirmwareLoaded();
+    if (!fw_valid_)
+    {
+        return false;
+    }
+    if (has_failed_crc_ && fw_crc32_ == failed_crc32_)
+    {
+        return false;
+    }
+    if (has_fw_tag_ver_ && mcu_fw_version != fw_tag_version_)
+    {
+        return true;
+    }
     return !has_flashed_crc_ || fw_crc32_ != flashed_crc32_;
+}
+
+void RequestOta()
+{
+    ota_requested_ = true;
 }
 
 bool IsTrialPending()
@@ -186,6 +242,7 @@ bool IsTrialPending()
 void ConfirmTrial()
 {
     trial_pending_ = false;
+    ota_requested_ = false;
     if (fw_valid_)
     {
         flashed_crc32_   = fw_crc32_;

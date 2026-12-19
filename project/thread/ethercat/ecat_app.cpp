@@ -123,10 +123,12 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
         {
             boot::ConfirmTrial();
         }
-        else if (boot::NeedOtaUpdate())
+        else if (boot::NeedOtaUpdateForApp(inputs.fw_version))
         {
+            boot::RequestOta();
             reset_to_boot_ = true;
-            DUST_LOG_INF("ecat: new firmware ready, requesting APP reset to Bootloader (node_cmd=1)");
+            DUST_LOG_INF("ecat: firmware mismatch (mcu=v%u.%u.%u%s), requesting APP reset to Bootloader (node_cmd=1)",
+                         major, minor, patch, dirty ? "-dirty" : "");
         }
     }
 

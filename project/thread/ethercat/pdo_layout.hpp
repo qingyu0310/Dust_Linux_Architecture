@@ -169,7 +169,9 @@ namespace boot
 void Reset();                                                            // 重置 Bootloader 会话状态
 void BuildTx(RawPdo& out);                                               // 组 Bootloader RxPDO
 void HandleRx(const RawPdo& in);                                         // 处理 Bootloader TxPDO
-bool NeedOtaUpdate();                                                    // 本地是否有待烧录的新固件
+bool NeedOtaUpdate();                                                    // Bootloader 阶段是否有待烧录固件
+bool NeedOtaUpdateForApp(uint32_t mcu_fw_version);                       // APP 阶段结合下位机上报版本判断是否需要烧录
+void RequestOta();                                                       // APP 阶段标记已触发切回 Bootloader 进行烧录
 bool IsTrialPending();                                                   // 是否处于新固件试运行待确认期
 void ConfirmTrial();                                                     // APP 确认可用，持久化已烧录 CRC32
 } // namespace boot
