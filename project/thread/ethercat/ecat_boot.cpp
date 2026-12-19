@@ -1,16 +1,22 @@
 /**
  * @file ecat_boot.cpp
  * @author qingyu
- * @brief EtherCAT Bootloader 模式收发处理：状态识别、断点恢复与自动跳转 APP
- * @version 1.0
- * @date 2026-12-18
+ * @brief EtherCAT Bootloader 模式收发处理：状态识别、断点恢复、自动 OTA 烧录与跳转 APP
+ * @version 2.0
+ * @date 2026-12-19
  *
  * @copyright Copyright (c) 2026
  */
 
 #include "pdo_layout.hpp"
 #include "log.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
 
 namespace thread::ethercat::boot
 {
@@ -20,15 +26,174 @@ using topic::boot_state::BootError;
 using topic::boot_state::BootPdoInputs;
 using topic::boot_state::BootPdoOutputs;
 using topic::boot_state::BootState;
+using topic::boot_state::kBootAppMaxBytes;
+using topic::boot_state::kBootChunkMaxBytes;
 using topic::boot_state::kBootCommandMagic;
 
-static bool     entered_             = false;          // 是否已打印进入 Bootloader 提示
-static uint32_t boot_cmd_seq_        = 0;              // 递增命令号，下位机仅在变化时执行一次
-static BootCmd  active_boot_cmd_     = BootCmd::None;  // 当前等待应答的 Bootloader 命令
-static uint32_t active_boot_cmd_seq_ = 0;              // 当前等待应答的 cmd_seq
-static bool     jump_pending_        = false;          // 已发送 JumpApp，等待跳转断链重连
-static bool     no_valid_app_warned_ = false;          // 无有效 APP 告警抑制（只报一次）
-static bool     interrupted_warned_  = false;          // 上次打断/回退告警抑制（只报一次）
+enum class OtaState : uint8_t
+{
+    Idle          = 0,
+    Starting      = 1,
+    SendingChunks = 2,
+    Verifying     = 3,
+    Flashing      = 4,
+    Done          = 5,
+    Failed        = 6,
+};
+
+static bool                 entered_             = false;          // 是否已打印进入 Bootloader 提示
+static uint32_t             boot_cmd_seq_        = 0;              // 递增命令号，下位机仅在变化时执行一次
+static BootCmd              active_boot_cmd_     = BootCmd::None;  // 当前等待应答的 Bootloader 命令
+static uint32_t             active_boot_cmd_seq_ = 0;              // 当前等待应答的 cmd_seq
+static bool                 jump_pending_        = false;          // 已发送 JumpApp，等待跳转断链重连
+static bool                 no_valid_app_warned_ = false;          // 无有效 APP 告警抑制（只报一次）
+static bool                 interrupted_warned_  = false;          // 上次打断/回退告警抑制（只报一次）
+
+static bool                 fw_checked_          = false;          // 是否已加载过本地固件
+static bool                 fw_valid_            = false;          // 本地 zephyr.bin 是否有效
+static std::vector<uint8_t> fw_bytes_            {};               // 本地固件内容
+static uint32_t             fw_crc32_            = 0;              // 本地固件 IEEE CRC32
+static bool                 has_flashed_crc_     = false;
+static uint32_t             flashed_crc32_       = 0;              // 已确认成功运行的固件 CRC32
+static bool                 has_failed_crc_      = false;
+static uint32_t             failed_crc32_        = 0;              // 试运行回退过的坏固件 CRC32
+static bool                 trial_pending_       = false;          // 本次刚烧录并跳转，等待 APP 确认
+
+static OtaState             ota_state_           = OtaState::Idle;
+static uint32_t             ota_offset_          = 0;
+static uint16_t             ota_chunk_len_       = 0;
+static uint8_t              ota_last_pct_        = 0;
+
+/**
+ * @brief 计算标准 IEEE 802.3 CRC32
+ */
+static uint32_t Crc32Ieee(const uint8_t* data, size_t len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i)
+    {
+        crc ^= data[i];
+        for (uint8_t b = 0; b < 8; ++b)
+        {
+            const uint32_t mask = (crc & 1u) ? 0xEDB88320u : 0u;
+            crc = (crc >> 1) ^ mask;
+        }
+    }
+    return ~crc;
+}
+
+static std::string FirmwareDir()
+{
+    const char* env = std::getenv("DUST_FW_DIR");
+    return (env != nullptr && env[0] != '\0') ? std::string(env) : std::string("firmware");
+}
+
+static bool ReadHexCrc(const std::string& path, uint32_t& out)
+{
+    std::ifstream in(path);
+    if (!in.is_open())
+    {
+        return false;
+    }
+    std::string line;
+    std::getline(in, line);
+    if (line.empty())
+    {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long val = std::strtoul(line.c_str(), &end, 16);
+    if (end == line.c_str())
+    {
+        return false;
+    }
+    out = static_cast<uint32_t>(val);
+    return true;
+}
+
+static void WriteHexCrc(const std::string& path, uint32_t val)
+{
+    std::ofstream out(path, std::ios::trunc);
+    if (!out.is_open())
+    {
+        return;
+    }
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%08x\n", static_cast<unsigned>(val));
+    out << buf;
+}
+
+/**
+ * @brief 懒加载本地 firmware/zephyr.bin 与已烧录/失败 CRC32 记录
+ */
+static void EnsureFirmwareLoaded()
+{
+    if (fw_checked_)
+    {
+        return;
+    }
+    fw_checked_ = true;
+
+    const std::string dir = FirmwareDir();
+    has_flashed_crc_ = ReadHexCrc(dir + "/flashed.crc32", flashed_crc32_);
+    has_failed_crc_  = ReadHexCrc(dir + "/failed.crc32", failed_crc32_);
+
+    std::ifstream bin(dir + "/zephyr.bin", std::ios::binary | std::ios::ate);
+    if (!bin.is_open())
+    {
+        return;
+    }
+    const std::streamsize size = bin.tellg();
+    if (size <= 0 || static_cast<uint64_t>(size) > kBootAppMaxBytes)
+    {
+        DUST_LOG_WRN("ecat: invalid firmware size %lld bytes", static_cast<long long>(size));
+        return;
+    }
+
+    bin.seekg(0, std::ios::beg);
+    fw_bytes_.resize(static_cast<size_t>(size));
+    if (!bin.read(reinterpret_cast<char*>(fw_bytes_.data()), size))
+    {
+        fw_bytes_.clear();
+        return;
+    }
+
+    fw_crc32_ = Crc32Ieee(fw_bytes_.data(), fw_bytes_.size());
+    fw_valid_ = true;
+    DUST_LOG_INF("ecat: loaded firmware %s/zephyr.bin (%zu B, crc32=0x%08x)",
+                 dir.c_str(), fw_bytes_.size(), static_cast<unsigned>(fw_crc32_));
+}
+
+bool NeedOtaUpdate()
+{
+    EnsureFirmwareLoaded();
+    if (!fw_valid_)
+    {
+        return false;
+    }
+    if (has_failed_crc_ && fw_crc32_ == failed_crc32_)
+    {
+        return false;
+    }
+    return !has_flashed_crc_ || fw_crc32_ != flashed_crc32_;
+}
+
+bool IsTrialPending()
+{
+    return trial_pending_;
+}
+
+void ConfirmTrial()
+{
+    trial_pending_ = false;
+    if (fw_valid_)
+    {
+        flashed_crc32_   = fw_crc32_;
+        has_flashed_crc_ = true;
+        WriteHexCrc(FirmwareDir() + "/flashed.crc32", fw_crc32_);
+        DUST_LOG_OK("ecat: firmware update confirmed (crc32=0x%08x)", static_cast<unsigned>(fw_crc32_));
+    }
+}
 
 /**
  * @brief 将 BootState 枚举转为日志文本
@@ -66,6 +231,13 @@ static void IssueCmd(BootCmd cmd)
     active_boot_cmd_seq_ = boot_cmd_seq_;
 }
 
+static void IssueNextChunk()
+{
+    const uint32_t remain = static_cast<uint32_t>(fw_bytes_.size()) - ota_offset_;
+    ota_chunk_len_ = static_cast<uint16_t>(std::min<uint32_t>(remain, kBootChunkMaxBytes));
+    IssueCmd(BootCmd::WriteChunk);
+}
+
 /**
  * @brief 重置 Bootloader 会话状态（切入 APP 或断链重建时调用）
  */
@@ -77,6 +249,10 @@ void Reset()
     jump_pending_        = false;
     no_valid_app_warned_ = false;
     interrupted_warned_  = false;
+    ota_state_           = OtaState::Idle;
+    ota_offset_          = 0;
+    ota_chunk_len_       = 0;
+    ota_last_pct_        = 0;
 }
 
 /**
@@ -91,11 +267,23 @@ void BuildTx(RawPdo& out)
     boot_out.cmd_seq = active_boot_cmd_seq_;
     boot_out.cmd     = active_boot_cmd_;
 
+    if (active_boot_cmd_ == BootCmd::StartUpdate && fw_valid_)
+    {
+        boot_out.target_size  = static_cast<uint32_t>(fw_bytes_.size());
+        boot_out.target_crc32 = fw_crc32_;
+    }
+    else if (active_boot_cmd_ == BootCmd::WriteChunk && fw_valid_ && ota_chunk_len_ > 0)
+    {
+        boot_out.offset = ota_offset_;
+        boot_out.len    = ota_chunk_len_;
+        std::memcpy(boot_out.payload, fw_bytes_.data() + ota_offset_, ota_chunk_len_);
+    }
+
     std::memcpy(&out, &boot_out, sizeof(boot_out));
 }
 
 /**
- * @brief 处理一帧 Bootloader TxPDO：检查应答、恢复中断交换或自动跳转 APP
+ * @brief 处理一帧 Bootloader TxPDO：检查应答、恢复中断交换、执行 OTA 或自动跳转 APP
  *
  * @param in 收到的 256 B 原始输入缓冲
  */
@@ -103,6 +291,7 @@ void HandleRx(const RawPdo& in)
 {
     BootPdoInputs boot_in {};
     std::memcpy(&boot_in, &in, sizeof(boot_in));
+    EnsureFirmwareLoaded();
 
     if (!entered_)
     {
@@ -123,28 +312,111 @@ void HandleRx(const RawPdo& in)
                      BootStateName(boot_in.boot_state));
     }
 
-    // 有命令在途时先等待 ack_cmd_seq 匹配，不重复发新命令
+    // 试运行看门狗回退保护：记录坏版本 CRC32，避免重复烧录同一份崩溃固件
+    if ((boot_in.boot_state == BootState::RolledBack || (boot_in.interrupted & 0x04u) != 0) &&
+        (trial_pending_ || (fw_valid_ && boot_in.target_crc32 == fw_crc32_)))
+    {
+        trial_pending_ = false;
+        if (fw_valid_ && (!has_failed_crc_ || failed_crc32_ != fw_crc32_))
+        {
+            failed_crc32_   = fw_crc32_;
+            has_failed_crc_ = true;
+            WriteHexCrc(FirmwareDir() + "/failed.crc32", fw_crc32_);
+            DUST_LOG_ERR("ecat: firmware crc32=0x%08x rolled back, marked as failed",
+                         static_cast<unsigned>(fw_crc32_));
+        }
+    }
+
+    // 有命令在途时先等待 ack_cmd_seq 匹配
     if (active_boot_cmd_ != BootCmd::None)
     {
-        if (boot_in.ack_cmd_seq == active_boot_cmd_seq_)
+        if (boot_in.ack_cmd_seq != active_boot_cmd_seq_)
         {
-            if (boot_in.last_error != BootError::None)
+            return;
+        }
+
+        const BootCmd acked_cmd = active_boot_cmd_;
+        active_boot_cmd_ = BootCmd::None;
+
+        if (boot_in.last_error != BootError::None)
+        {
+            DUST_LOG_ERR("ecat: boot cmd=%u seq=%u failed error=%u state=%s",
+                         static_cast<unsigned>(acked_cmd),
+                         static_cast<unsigned>(active_boot_cmd_seq_),
+                         static_cast<unsigned>(boot_in.last_error),
+                         BootStateName(boot_in.boot_state));
+
+            if (ota_state_ == OtaState::SendingChunks && boot_in.last_error == BootError::OffsetMismatch &&
+                boot_in.rx_bytes <= fw_bytes_.size())
             {
-                DUST_LOG_ERR("ecat: boot cmd=%u seq=%u failed error=%u state=%s",
-                             static_cast<unsigned>(active_boot_cmd_),
-                             static_cast<unsigned>(active_boot_cmd_seq_),
-                             static_cast<unsigned>(boot_in.last_error),
-                             BootStateName(boot_in.boot_state));
+                ota_offset_ = boot_in.rx_bytes;
+                IssueNextChunk();
+                return;
+            }
+            if (ota_state_ != OtaState::Idle && ota_state_ != OtaState::Done)
+            {
+                ota_state_ = OtaState::Failed;
+            }
+            return;
+        }
+
+        if (ota_state_ == OtaState::Starting && acked_cmd == BootCmd::StartUpdate)
+        {
+            ota_state_    = OtaState::SendingChunks;
+            ota_offset_   = 0;
+            ota_last_pct_ = 0;
+            IssueNextChunk();
+            return;
+        }
+        if (ota_state_ == OtaState::SendingChunks && acked_cmd == BootCmd::WriteChunk)
+        {
+            ota_offset_ += ota_chunk_len_;
+            const uint8_t pct = static_cast<uint8_t>((static_cast<uint64_t>(ota_offset_) * 100u) / fw_bytes_.size());
+            if (pct >= ota_last_pct_ + 10u || ota_offset_ == fw_bytes_.size())
+            {
+                ota_last_pct_ = pct;
+                DUST_LOG_INF("ecat: ota upload %u / %zu B (%u%%)",
+                             static_cast<unsigned>(ota_offset_), fw_bytes_.size(), static_cast<unsigned>(pct));
+            }
+            if (ota_offset_ < fw_bytes_.size())
+            {
+                IssueNextChunk();
             }
             else
             {
-                DUST_LOG_OK("ecat: boot cmd=%u seq=%u acked state=%s",
-                            static_cast<unsigned>(active_boot_cmd_),
-                            static_cast<unsigned>(active_boot_cmd_seq_),
-                            BootStateName(boot_in.boot_state));
+                ota_state_ = OtaState::Verifying;
+                IssueCmd(BootCmd::VerifyRx);
             }
-            active_boot_cmd_ = BootCmd::None;
+            return;
         }
+        if (ota_state_ == OtaState::Verifying && acked_cmd == BootCmd::VerifyRx)
+        {
+            if (boot_in.boot_state == BootState::RxVerified)
+            {
+                ota_state_ = OtaState::Flashing;
+                DUST_LOG_INF("ecat: ota verified, flashing app...");
+                IssueCmd(BootCmd::FlashApp);
+            }
+            else
+            {
+                ota_state_ = OtaState::Failed;
+            }
+            return;
+        }
+        if (ota_state_ == OtaState::Flashing && acked_cmd == BootCmd::FlashApp)
+        {
+            ota_state_     = OtaState::Done;
+            trial_pending_ = true;
+            jump_pending_  = true;
+            DUST_LOG_OK("ecat: ota flashed, jumping to trial APP");
+            IssueCmd(BootCmd::JumpApp);
+            return;
+        }
+
+        DUST_LOG_OK("ecat: boot cmd=%u seq=%u acked state=%s",
+                    static_cast<unsigned>(acked_cmd),
+                    static_cast<unsigned>(active_boot_cmd_seq_),
+                    BootStateName(boot_in.boot_state));
         return;
     }
 
@@ -153,8 +425,40 @@ void HandleRx(const RawPdo& in)
     {
         DUST_LOG_WRN("ecat: bootloader in FlashingApp state, resuming FlashApp");
         IssueCmd(BootCmd::FlashApp);
+        return;
     }
-    else if (boot_in.app_valid == 1 && !jump_pending_)
+
+    // 需要 OTA 更新（或正常区无有效 APP 且本地有固件）
+    if (ota_state_ == OtaState::Idle && fw_valid_ && (NeedOtaUpdate() || boot_in.app_valid == 0))
+    {
+        if (boot_in.boot_state == BootState::RxVerified &&
+            boot_in.target_size == fw_bytes_.size() && boot_in.target_crc32 == fw_crc32_)
+        {
+            ota_state_ = OtaState::Flashing;
+            DUST_LOG_INF("ecat: resuming FlashApp from RxVerified");
+            IssueCmd(BootCmd::FlashApp);
+        }
+        else if (boot_in.boot_state == BootState::Receiving &&
+                 boot_in.target_size == fw_bytes_.size() && boot_in.target_crc32 == fw_crc32_ &&
+                 boot_in.rx_bytes <= fw_bytes_.size())
+        {
+            ota_state_  = OtaState::SendingChunks;
+            ota_offset_ = boot_in.rx_bytes;
+            DUST_LOG_INF("ecat: resuming OTA upload from %u / %zu B",
+                         static_cast<unsigned>(ota_offset_), fw_bytes_.size());
+            IssueNextChunk();
+        }
+        else
+        {
+            ota_state_ = OtaState::Starting;
+            DUST_LOG_INF("ecat: starting OTA update (%zu B, crc32=0x%08x)",
+                         fw_bytes_.size(), static_cast<unsigned>(fw_crc32_));
+            IssueCmd(BootCmd::StartUpdate);
+        }
+        return;
+    }
+
+    if (boot_in.app_valid == 1 && !jump_pending_)
     {
         DUST_LOG_INF("ecat: bootloader app_valid=1, sending JumpApp");
         jump_pending_ = true;

@@ -63,23 +63,23 @@ struct RawPdo
 };
 
 // 帧内偏移（整帧布局归本层，topic 只描述自己那块）
-static constexpr uint16_t kRemoteOffset        = sizeof(FeedbackHeader);
-static constexpr uint16_t kImuOffset           = kRemoteOffset + sizeof(RemoteFeedback);
-static constexpr uint16_t kMotorFeedbackOffset = kImuOffset + sizeof(ImuFeedback);
+static constexpr uint16_t kRemoteOffset         = sizeof(FeedbackHeader);
+static constexpr uint16_t kImuOffset            = kRemoteOffset + sizeof(RemoteFeedback);
+static constexpr uint16_t kMotorFeedbackOffset  = kImuOffset + sizeof(ImuFeedback);
 
-static constexpr uint16_t kMotorCommandOffset  = sizeof(CommandHeader);
+static constexpr uint16_t kMotorCommandOffset   = sizeof(CommandHeader);
 
 // 全机 DJI 电机总数；当前只有底盘四个轮电机
-static constexpr uint8_t  kDjiMotorCount = topic::chassis::kMotorSlots;
+static constexpr uint8_t  kDjiMotorCount 	    = topic::chassis::kMotorSlots;
 
 // 达妙电机槽数：大 yaw / 小 yaw / 上 pitch / 下 pitch
-static constexpr uint8_t  kGimbalCount 	 = topic::gimbal::kMotorSlots;
+static constexpr uint8_t  kGimbalCount 	 	    = topic::gimbal::kMotorSlots;
 
 static constexpr uint16_t kGimbalFeedbackOffset = kMotorFeedbackOffset + sizeof(DjiMotorFeedback) * kDjiMotorCount;
 static constexpr uint16_t kGimbalCommandOffset  = kMotorCommandOffset  + sizeof(ChassisCommand);
 
-// 保留区长度：由总长与已用块推导，不写死
-static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount;
+// 保留区长度：由总长与已用块推导，不写死（+165 fw_version +169 git_hash 共 8 B）
+static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - sizeof(uint32_t) * 2;
 static constexpr uint16_t kOutputsReservedBytes = kPdoBytes - kGimbalCommandOffset  - sizeof(GimbalCommand);
 
 /**
@@ -92,6 +92,8 @@ struct PdoInputs
     ImuFeedback       imu;                             // 偏移 kImuOffset
     DjiMotorFeedback  motor_feedback[kDjiMotorCount];  // 偏移 kMotorFeedbackOffset，槽 0–3 对应 CAN ID 0x201–0x204
     GimbalFeedback    gimbal_feedback[kGimbalCount];   // 偏移 kGimbalFeedbackOffset
+    uint32_t          fw_version;                      // 偏移 +165：(dirty<<24)|(major<<16)|(minor<<8)|patch
+    uint32_t          git_hash;                        // 偏移 +169：Git 8 位短 hash
     uint8_t           padding[kInputsPaddingBytes];    // 补齐到 256 B
 
     /**
@@ -150,6 +152,8 @@ static_assert(offsetof(PdoInputs, remote) == kRemoteOffset, "RemoteFeedback must
 static_assert(offsetof(PdoInputs, imu)    == kImuOffset, "ImuFeedback must start at kImuOffset");
 static_assert(offsetof(PdoInputs, motor_feedback) == kMotorFeedbackOffset, "DjiMotorFeedback must start at kMotorFeedbackOffset");
 static_assert(offsetof(PdoInputs, gimbal_feedback) == kGimbalFeedbackOffset, "GimbalFeedback must start at kGimbalFeedbackOffset");
+static_assert(offsetof(PdoInputs, fw_version) == 165, "fw_version must be at offset 165");
+static_assert(offsetof(PdoInputs, git_hash) == 169, "git_hash must be at offset 169");
 static_assert(offsetof(PdoOutputs, chassis_command)  == kMotorCommandOffset, "chassis command must start at kMotorCommandOffset");
 static_assert(offsetof(PdoOutputs, gimbal_command) == kGimbalCommandOffset, "GimbalCommand must start at kGimbalCommandOffset");
 
@@ -165,6 +169,9 @@ namespace boot
 void Reset();                                                            // 重置 Bootloader 会话状态
 void BuildTx(RawPdo& out);                                               // 组 Bootloader RxPDO
 void HandleRx(const RawPdo& in);                                         // 处理 Bootloader TxPDO
+bool NeedOtaUpdate();                                                    // 本地是否有待烧录的新固件
+bool IsTrialPending();                                                   // 是否处于新固件试运行待确认期
+void ConfirmTrial();                                                     // APP 确认可用，持久化已烧录 CRC32
 } // namespace boot
 
 } // namespace thread::ethercat

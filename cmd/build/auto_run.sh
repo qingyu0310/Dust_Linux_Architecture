@@ -16,6 +16,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP="${ROOT}/project/build/project/dust_app"
+FW_REPO="${DUST_FW_REPO:-HNUST-Dust/Dust_Sentinel_Robot_2027}"
+FW_DIR="${ROOT}/firmware"
+FW_BIN="${FW_DIR}/zephyr.bin"
+FW_META="${FW_DIR}/release.meta"
 
 REMOTE="${DUST_REMOTE:-origin}"
 BRANCH="${DUST_BRANCH:-}"
@@ -63,7 +67,64 @@ run_build() {
     fi
 }
 
+sync_firmware() {
+    local api_url="https://api.github.com/repos/${FW_REPO}/releases/latest"
+    local json=""
+    if ! json="$(curl -fsSL -m "${PROBE_TIMEOUT}" -H "Accept: application/vnd.github+json" "${api_url}" 2>/dev/null)"; then
+        echo "[auto] 警告: 检测下位机 Release 超时或网络不可达，保留本地固件" >&2
+        return 0
+    fi
+
+    local parsed=""
+    if ! parsed="$(python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+rel_id = str(data.get("id", ""))
+tag = str(data.get("tag_name", ""))
+updated = str(data.get("updated_at", ""))
+url = ""
+for a in data.get("assets", []):
+    if a.get("name") == "zephyr.bin":
+        url = a.get("browser_download_url", "")
+        break
+print(f"{rel_id}\t{tag}\t{updated}\t{url}")
+' <<< "${json}" 2>/dev/null)"; then
+        echo "[auto] 警告: 解析下位机 Release 元数据失败，保留本地固件" >&2
+        return 0
+    fi
+
+    local rel_id tag updated dl_url
+    IFS=$'\t' read -r rel_id tag updated dl_url <<< "${parsed}"
+    if [[ -z "${dl_url}" ]]; then
+        echo "[auto] 警告: 最新 Release (${tag:-unknown}) 未附带 zephyr.bin，跳过下载" >&2
+        return 0
+    fi
+
+    local cur_key=""
+    if [[ -f "${FW_META}" ]]; then
+        cur_key="$(head -n 1 "${FW_META}" 2>/dev/null || true)"
+    fi
+    local new_key="${rel_id}|${tag}|${updated}"
+    if [[ "${cur_key}" == "${new_key}" && -s "${FW_BIN}" ]]; then
+        echo "[auto] 下位机固件已是最新 Release (${tag})"
+        return 0
+    fi
+
+    mkdir -p "${FW_DIR}"
+    local tmp_bin="${FW_BIN}.tmp"
+    echo "[auto] 发现下位机新固件 Release (${tag})，正在下载 zephyr.bin (超时 ${PULL_TIMEOUT}s)..."
+    if curl -fsSL -m "${PULL_TIMEOUT}" -o "${tmp_bin}" "${dl_url}" && [[ -s "${tmp_bin}" ]]; then
+        mv -f "${tmp_bin}" "${FW_BIN}"
+        printf '%s\n' "${new_key}" > "${FW_META}"
+        echo "[auto] 固件已更新至 ${FW_BIN} (${tag})"
+    else
+        rm -f "${tmp_bin}"
+        echo "[auto] 警告: 下载 zephyr.bin 失败，保留本地固件" >&2
+    fi
+}
+
 run_app() {
+    sync_firmware
     if [[ ! -x "${APP}" ]]; then
         echo "[auto] 本地尚无可执行程序，先执行编译..."
         run_build
@@ -125,5 +186,5 @@ git -C "${ROOT}" reset --hard "${REMOTE}/${BRANCH}"
 echo "[auto] 代码已更新至 $(git -C "${ROOT}" rev-parse --short HEAD)，开始编译..."
 run_build
 
-echo "[auto] 编译完成，启动程序..."
-exec "${ROOT}/cmd/build/run.sh" "${APP_ARGS[@]}"
+echo "[auto] 编译完成，准备启动..."
+run_app

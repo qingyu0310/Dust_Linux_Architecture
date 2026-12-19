@@ -38,4 +38,5 @@ if [[ "${EUID}" -ne 0 ]]; then
     exec sudo bash "${BASH_SOURCE[0]}" "$@"
 fi
 
+export DUST_FW_DIR="${ROOT}/firmware"
 exec "${APP}" "$@"

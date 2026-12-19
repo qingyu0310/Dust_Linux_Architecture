@@ -20,16 +20,18 @@ namespace thread::ethercat::app
 
 using namespace topic;
 
-static Subscriber<chassis::Command> chassis_sub_ {chassis::sub_};  // 底盘命令订阅者（过期判定在 Channel 内）
-static Subscriber<gimbal::Command>  gimbal_sub_  {gimbal::sub_};   // 云台命令订阅者
-static bool                         entered_     = false;                   // 是否已打印进入 APP 提示
+static Subscriber<chassis::Command> chassis_sub_          {chassis::sub_};  // 底盘命令订阅者（过期判定在 Channel 内）
+static Subscriber<gimbal::Command>  gimbal_sub_           {gimbal::sub_};   // 云台命令订阅者
+static bool                         entered_              = false;          // 是否已打印进入 APP 提示
+static bool                         reset_to_boot_        = false;          // 检测到新固件，正请求下位机软复位回 Bootloader
 
 /**
  * @brief 重置 APP 会话状态（断链重建或切回 Bootloader 时调用）
  */
 void Reset()
 {
-    entered_ = false;
+    entered_       = false;
+    reset_to_boot_ = false;
 }
 
 /**
@@ -61,7 +63,15 @@ void BuildTx(RawPdo& out)
     }
 
     PdoOutputs outputs {};
-    outputs.Fill(chassis_pub, gimbal_pub);
+    if (reset_to_boot_)
+    {
+        outputs.Fill(chassis::Command{}, gimbal::Command{});
+        outputs.header.node_cmd = 1;  // 安全停机并软复位进入 Bootloader
+    }
+    else
+    {
+        outputs.Fill(chassis_pub, gimbal_pub);
+    }
     std::memcpy(&out, &outputs, sizeof(outputs));
 
     DUST_LOG_DBG("ecat_tx_header",
@@ -99,7 +109,25 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
     if (!entered_)
     {
         entered_ = true;
-        DUST_LOG_OK("ecat: entered APP mode boot_state=%u", static_cast<unsigned>(inputs.header.boot_state));
+        const uint32_t ver   = inputs.fw_version;
+        const unsigned dirty = (ver >> 24) & 0xffu;
+        const unsigned major = (ver >> 16) & 0xffu;
+        const unsigned minor = (ver >> 8) & 0xffu;
+        const unsigned patch = ver & 0xffu;
+        DUST_LOG_OK("ecat: entered APP mode boot_state=%u fw=v%u.%u.%u%s git=0x%07x",
+                    static_cast<unsigned>(inputs.header.boot_state),
+                    major, minor, patch, dirty ? "-dirty" : "",
+                    static_cast<unsigned>(inputs.git_hash));
+
+        if (boot::IsTrialPending())
+        {
+            boot::ConfirmTrial();
+        }
+        else if (boot::NeedOtaUpdate())
+        {
+            reset_to_boot_ = true;
+            DUST_LOG_INF("ecat: new firmware ready, requesting APP reset to Bootloader (node_cmd=1)");
+        }
     }
 
     {
