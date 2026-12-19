@@ -28,13 +28,18 @@ LINE_RE = re.compile(
 )
 
 
-def send_cmds(sock_path: str, cmds: list[str]) -> None:
+def send_cmds(sock_path: str, cmds: list[str], name: str = "yaw_watch") -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(2.0)
         s.connect(sock_path)
+        s.sendall(f"req {name}\n".encode())
+        ack = s.recv(1024).decode(errors="replace").strip()
+        if not ack.startswith("OK"):
+            raise RuntimeError(f"IPC 准入被拒绝: {ack}")
         for cmd in cmds:
             s.sendall((cmd + "\n").encode())
             time.sleep(0.02)
+        s.sendall(b"bye\n")
 
 
 def line_count(log_path: str) -> int:

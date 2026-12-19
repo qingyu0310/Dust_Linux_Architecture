@@ -38,7 +38,7 @@ bool GimbalManager::Init(const Config& config)
         dither_big_yaw_   = 0.0f;
         dither_small_yaw_ = 0.0f;
         dither_down_      = 0.0f;
-        disable_          = false;
+        shell_cmd_        = 0;
     }
 
     ResetAll();
@@ -47,14 +47,14 @@ bool GimbalManager::Init(const Config& config)
 }
 
 /**
- * @brief 设置调试失能
- * @param disable true=各轴失能、零力矩
+ * @brief 设置调试命令
+ * @param cmd 0=正常 1=失能 2=设置零点
  */
-void GimbalManager::SetDisable(bool disable)
+void GimbalManager::SetShellCmd(uint8_t cmd)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
 
-    disable_ = disable;
+    shell_cmd_ = cmd;
 }
 
 /**
@@ -124,19 +124,19 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 {
     out = Output {};
 
-    bool  disable          = false;
-    float target_big_yaw   = 0.0f;
-    float target_small_yaw = 0.0f;
-    float target_up        = 0.0f;
-    float target_down      = 0.0f;
-    float dither_big_yaw   = 0.0f;
-    float dither_small_yaw = 0.0f;
-    float dither_down      = 0.0f;
+    uint8_t shell_cmd        = 0;
+    float   target_big_yaw   = 0.0f;
+    float   target_small_yaw = 0.0f;
+    float   target_up        = 0.0f;
+    float   target_down      = 0.0f;
+    float   dither_big_yaw   = 0.0f;
+    float   dither_small_yaw = 0.0f;
+    float   dither_down      = 0.0f;
 
     {
         std::lock_guard<std::mutex> lock(control_mutex_);
 
-        disable          = disable_;
+        shell_cmd        = shell_cmd_;
         target_big_yaw   = target_big_yaw_;
         target_small_yaw = target_small_yaw_;
         target_up        = target_up_;
@@ -146,12 +146,12 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         dither_down      = dither_down_;
     }
 
-    if (disable)
+    if (shell_cmd == 1 || shell_cmd == 2)
     {
         over_torque_latch_ = false;
         ResetAll();
 
-        out.cmd = topic::gimbal::Cmd::Disable;
+        out.cmd = (shell_cmd == 2) ? topic::gimbal::Cmd::SetZero : topic::gimbal::Cmd::Disable;
 
         return;
     }
@@ -244,17 +244,14 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 
     yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, down_joint.position, dt, big_target, small_target, world_target);
 
-    const float world_omega      = -attitude.gyro[2];   // IMU 倒装（roll≈±180°），gyro_z 与 world_yaw 反向
-    const float big_world_omega  = world_omega - small_joint.omega;
-    const float big_world_yaw    = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(world_yaw - small_joint.position)));
-    const float big_world_target = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(world_target - small_target)));
+    const float world_omega = -attitude.gyro[2];   // IMU 倒装（roll≈±180°），gyro_z 与 world_yaw 反向
 
-    out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{big_world_yaw, big_world_target, big_world_omega, dither_big_yaw}, dt);
-    out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{world_yaw, world_target, world_omega, dither_small_yaw}, dt);
+    out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ world_yaw, world_target, world_omega, dither_small_yaw }, dt);
+    out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, big_target, big_joint.omega, 0.0f, dither_big_yaw }, dt);
 
-    out.torque[down] = pitch_down_.Step(ToMotor(feedback.motor[down]), PitchDownInput{target_down, dither_down}, dt);
-    out.torque[up]   = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{attitude.pitch * kDegToRad, target_up}, dt);
-    out.down_pitch_done = pitch_down_.Reached(down_joint, target_down);
+    out.torque[down] 	  = pitch_down_.Step(ToMotor(feedback.motor[down]), PitchDownInput{ target_down, dither_down }, dt);
+    out.torque[up]   	  = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, target_up }, dt);
+    out.down_pitch_done   = pitch_down_.Reached(down_joint, target_down);
 
     // 最终发送力矩保护：非有限值 / 严格超限立即锁 0；正常满幅饱和连续超过 200 拍（200 ms）锁 0
     static constexpr uint16_t kSatFramesLimit = 200;

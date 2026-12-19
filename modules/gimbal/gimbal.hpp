@@ -82,10 +82,10 @@ public:
     bool Init(const Config& config);
 
     /**
-     * @brief 设置调试失能
-     * @param disable true=各轴失能、零力矩
+     * @brief 设置调试命令
+     * @param cmd 0=正常 1=失能（零力矩） 2=设置零点（零力矩）
      */
-    void SetDisable(bool disable);
+    void SetShellCmd(uint8_t cmd);
 
     /**
      * @brief 设置目标角（线程安全；仅 UpPitch / DownPitch 生效）
@@ -192,7 +192,7 @@ private:
     PitchDown pitch_down_ {};   // 下 pitch
 
     std::mutex control_mutex_;                 // 保护下面五个 shell 可写量
-    bool       disable_           = false;     // 调试失能
+    uint8_t    shell_cmd_         = 0;         // 0=正常 1=失能 2=设置零点
     bool       over_torque_latch_ = false;     // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
     uint16_t   sat_frames_[kSlotCount] {};     // 各轴连续满幅饱和拍数
 

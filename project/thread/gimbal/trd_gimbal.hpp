@@ -32,18 +32,19 @@ using Slot = modules::gimbal::Slot;
 constexpr modules::gimbal::BigYaw::Config kBigYawConfig
 {
     { "big_yaw", -1.0f, 0.0f, 7.0f },
-    { 12.00f,   1.85f    },                                     // LQR K=[角度项, 角速度项]（kd 提回 1.85 压超调，ζ≈1.06）
-     6.5f,                                                      // eso_bandwidth rad/s（加快消静差，避开高频共振）
+    { 16.00f,   1.90f    },                                     // LQR K=[角度项, 角速度项]（ζ≈0.95 临界阻尼消协同回弹，k1=16 仍保 <1° 抗带偏）
+     8.0f,                                                      // eso_bandwidth rad/s（避免高速大跳时 z3 过冲）
      15.873f,                                                   // eso_b0 = 1 / 0.063
      0.05f,                                                     // speed_thresh
-     0.2f * kDegToRad,                                          // deadband
+     0.05f * kDegToRad,                                         // deadband：0.05° 误差死区（紧回位）
      1.0f,                                                      // freeze_div
      12.5f,                                                     // notch_hz
      2.5f,                                                      // notch_q
-     40.0f,                                                     // omega_lpf_hz
-     0.25f,                                                     // fric_coulomb（c/ws=0.50 < kd=1.85）
+     30.0f,                                                     // omega_lpf_hz（30 Hz 低通压 12-bit 量化，支撑 kd=1.90 不震荡）
+     0.25f,                                                     // fric_coulomb（c/ws=0.50 < kd=1.90）
      0.5f,                                                      // fric_smooth
-     1.50f,                                                     // ff_vel（目标角速度前馈，抵消 kd·ω 跟随滞后）
+     0.80f,                                                     // ff_vel（温和速度前馈，避免高速冲过头）
+     0.0f,                                                      // ff_react（先清零对比：刚才 +0.85 反把大 yaw 往前推了 +3.4°）
 };
 
 // 小 yaw 控制器参数：±40° 内主导快响跟踪世界角（LQR + 温和 ESO 压残差 <0.5°，J≈0.001055）

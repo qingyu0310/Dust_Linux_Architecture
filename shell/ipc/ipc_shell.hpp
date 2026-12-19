@@ -52,8 +52,8 @@ public:
     static bool        IsGranted(size_t slot)      { return ipcproto::IsGranted(slot); }                   // 槽位是否已允许注入
     static const char* Owner(size_t slot)          { return ipcproto::Owner(slot); }                       // 槽位接管方名称
 
-    static void SendReply(const char* line)        { ipctransport::WriteLine(ipcproto::ActiveSlot(), line); } // 非阻塞回发给当前槽位
-    static void Kick(const char* target = nullptr) { ipcproto::Kick(target); }                             // 本机强制踢出并收回权限
+    static void SendReply(const char* line)        { ipctransport::WriteLine(ipcproto::ActiveSlot(), line); } 		// 非阻塞回发给当前槽位
+    static void Kick(const char* target = nullptr) { ipcproto::Kick(target); }                             				 // 本机强制踢出并收回权限
 };
 
 } // namespace debug

@@ -47,7 +47,7 @@ static float    dither_down_     	  = 0.0f;                  	// 下 pitch 环�
 
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
-static uint8_t  shell_cmd_  = 0;                     	        // 1 = 持续给电机发失能命令
+static uint8_t  shell_cmd_  = 0;                     	        // 0=正常 1=持续发失能命令 2=持续发设置零点命令
 
 static std::mutex var_mutex_;
 static bool       have_last_tick_ = false;                  	// 是否已有上一拍
@@ -176,11 +176,11 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
 }
 
 /**
- * @brief shell 设置调试失能
+ * @brief shell 设置调试命令（0=正常 1=失能 2=设置零点）
  */
-static void SetDisable(const debug::VarEntry&, double value, void*)
+static void SetShellCmd(const debug::VarEntry&, double value, void*)
 {
-    gimbal_.SetDisable(value != 0.0);
+    gimbal_.SetShellCmd(static_cast<uint8_t>(value));
 }
 
 /**
@@ -286,7 +286,7 @@ void thread_join()
 REGISTER_INIT(thread_init, LateInit, Mid, "gimbal_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_start");
 
-REGISTER_SHELL_VAR_NOTIFY("gimbal_cmd_",             shell_cmd_,            var_mutex_, SetDisable,        nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_cmd_",             shell_cmd_,            var_mutex_, SetShellCmd,       nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_target_big_yaw",   target_big_yaw_deg_,   var_mutex_, SetTargetBigYaw,   nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_target_small_yaw", target_small_yaw_deg_, var_mutex_, SetTargetSmallYaw, nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_target_down",      target_down_deg_,      var_mutex_, SetTargetDown,     nullptr);

@@ -64,7 +64,7 @@ struct ChassisCommand
 struct GimbalCommand
 {
     float   torque[4];               // 四槽目标力矩 N·m（下标 = 槽位）
-    uint8_t cmd[4];                  // 四槽命令状态（0=无命令 1=正常 2=使能 3=失能，见 topic/gimbal 的 Cmd）
+    uint8_t cmd[4];                  // 四槽命令状态（0=无命令 1=正常 2=使能 3=失能 4=设零，见 topic/gimbal 的 Cmd）
 };
 
 /**

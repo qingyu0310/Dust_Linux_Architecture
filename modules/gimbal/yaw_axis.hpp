@@ -112,10 +112,11 @@ private:
  */
 struct BigYawInput
 {
-    float big_world_yaw   = 0.0f;   // 大 yaw 承载的世界角（world_yaw - small_joint）rad
-    float target          = 0.0f;   // 目标世界角（world_target - small_target）rad
-    float big_world_omega = 0.0f;   // 大 yaw 世界角速度（-gyro_z - small_omega）rad/s
-    float dither          = 0.0f;   // 环内力矩叠加激励 N·m
+    float big_world_yaw      = 0.0f;   // 大 yaw 承载的世界角（world_yaw - small_joint）rad
+    float target             = 0.0f;   // 目标世界角（world_target - small_target）rad
+    float big_world_omega    = 0.0f;   // 大 yaw 世界角速度（-gyro_z - small_omega）rad/s
+    float small_joint_torque = 0.0f;   // 小 yaw 关节系出力 N·m（用于反作用前馈抵消）
+    float dither             = 0.0f;   // 环内力矩叠加激励 N·m
 };
 
 /**
@@ -139,6 +140,7 @@ public:
         float fric_coulomb  = 0.0f;          // 库仑摩擦前馈 N·m
         float fric_smooth   = 0.5f;          // 摩擦平滑速度尺度 rad/s
         float ff_vel        = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
+        float ff_react      = 0.0f;          // 小 yaw 反作用力矩前馈系数（0~1，抵消小 yaw 加速反推）
     };
 
     void Init(const Config& config)
@@ -215,7 +217,7 @@ public:
             lpf_target_vel_ += alpha * (raw_target_vel - lpf_target_vel_);
         }
 
-        const float ff   =  config_.ff_vel * lpf_target_vel_;
+        const float ff   =  config_.ff_vel * lpf_target_vel_ + config_.ff_react * in.small_joint_torque;
         const float fric = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
         alg::lqr::Lqr<2, 1>::State state;
