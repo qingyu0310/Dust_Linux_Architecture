@@ -22,6 +22,8 @@ constexpr float   kWheelRadius = 0.285f;    // 轮半径 m（570 mm 直径）
 inline float chassis_v          = 2.0f;   // 目标 v 比例（遥控归一化 [-1,1] 乘以该值）
 inline float chassis_w          = 5.0f;   // 小陀螺目标旋转速度 rad/s
 inline float chassis_yaw_offset = 0.0f;   // 底盘正前方相对大小 yaw 零位的安装偏置角（度）
+inline float chassis_nav_vx     = 0.0f;   // 导航接管时目标 x 线速度 m/s
+inline float chassis_nav_vy     = 0.0f;   // 导航接管时目标 y 线速度 m/s
 
 // 摩擦前馈（辨识结果，单位 A）：I = a·tanh(ω/ωs) + b·ω
 constexpr float kFricA[kMotorCount]        = { 0.33983f, 0.27259f, 0.53885f, 0.49975f };  // 正转库仑

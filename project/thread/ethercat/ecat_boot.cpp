@@ -30,15 +30,18 @@ using topic::boot_state::kBootAppMaxBytes;
 using topic::boot_state::kBootChunkMaxBytes;
 using topic::boot_state::kBootCommandMagic;
 
+/**
+ * @brief OTA 在线升级状态机阶段
+ */
 enum class OtaState : uint8_t
 {
-    Idle          = 0,
-    Starting      = 1,
-    SendingChunks = 2,
-    Verifying     = 3,
-    Flashing      = 4,
-    Done          = 5,
-    Failed        = 6,
+    Idle          = 0,   // 空闲（未启动升级）
+    Starting      = 1,   // 已发 StartUpdate 等待应答
+    SendingChunks = 2,   // 正在分片下发 WriteChunk
+    Verifying     = 3,   // 已发 VerifyRx 等待整包 CRC32 校验
+    Flashing      = 4,   // 已发 FlashApp 等待 scratch 交换写入正常区
+    Done          = 5,   // 烧录完成，已发 JumpApp 试运行
+    Failed        = 6,   // 升级失败（退回普通启动判断）
 };
 
 static bool                 entered_             = false;          // 是否已打印进入 Bootloader 提示
@@ -53,22 +56,26 @@ static bool                 fw_checked_          = false;          // 是否已�
 static bool                 fw_valid_            = false;          // 本地 zephyr.bin 是否有效
 static std::vector<uint8_t> fw_bytes_            {};               // 本地固件内容
 static uint32_t             fw_crc32_            = 0;              // 本地固件 IEEE CRC32
-static bool                 has_flashed_crc_     = false;
+static bool                 has_flashed_crc_     = false;          // 是否已读到 flashed.crc32
 static uint32_t             flashed_crc32_       = 0;              // 已确认成功运行的固件 CRC32
-static bool                 has_failed_crc_      = false;
+static bool                 has_failed_crc_      = false;          // 是否已读到 failed.crc32
 static uint32_t             failed_crc32_        = 0;              // 试运行回退过的坏固件 CRC32
-static bool                 has_fw_tag_ver_      = false;
+static bool                 has_fw_tag_ver_      = false;          // 是否已从 release.meta 解析出版本号
 static uint32_t             fw_tag_version_      = 0;              // release.meta 里解析出的版本号 (major<<16)|(minor<<8)|patch
 static bool                 ota_requested_       = false;          // APP 已通过版本比对请求切回 Bootloader 烧录
 static bool                 trial_pending_       = false;          // 本次刚烧录并跳转，等待 APP 确认
 
-static OtaState             ota_state_           = OtaState::Idle;
-static uint32_t             ota_offset_          = 0;
-static uint16_t             ota_chunk_len_       = 0;
-static uint8_t              ota_last_pct_        = 0;
+static OtaState             ota_state_           = OtaState::Idle; // 当前 OTA 状态机阶段
+static uint32_t             ota_offset_          = 0;              // 当前已写入/待发送分片偏移（字节）
+static uint16_t             ota_chunk_len_       = 0;              // 当前在途 WriteChunk 长度（字节）
+static uint8_t              ota_last_pct_        = 0;              // 上次打印进度的百分比（每 10% 打印一次）
 
 /**
  * @brief 计算标准 IEEE 802.3 CRC32
+ *
+ * @param data 数据指针
+ * @param len  数据长度（字节）
+ * @return 32 位 CRC32 校验值
  */
 static uint32_t Crc32Ieee(const uint8_t* data, size_t len)
 {
@@ -85,12 +92,22 @@ static uint32_t Crc32Ieee(const uint8_t* data, size_t len)
     return ~crc;
 }
 
+/**
+ * @brief 获取固件与状态缓存目录（优先读 DUST_FW_DIR，默认 "firmware"）
+ */
 static std::string FirmwareDir()
 {
     const char* env = std::getenv("DUST_FW_DIR");
     return (env != nullptr && env[0] != '\0') ? std::string(env) : std::string("firmware");
 }
 
+/**
+ * @brief 从文本文件读取十六进制 CRC32（如 0x339a2707）
+ *
+ * @param path 文件路径
+ * @param out  读取到的 CRC32 值
+ * @return true=读取成功
+ */
 static bool ReadHexCrc(const std::string& path, uint32_t& out)
 {
     std::ifstream in(path);
@@ -114,6 +131,12 @@ static bool ReadHexCrc(const std::string& path, uint32_t& out)
     return true;
 }
 
+/**
+ * @brief 将十六进制 CRC32 持久化写入文件
+ *
+ * @param path 目标文件路径
+ * @param val  待写入的 CRC32 值
+ */
 static void WriteHexCrc(const std::string& path, uint32_t val)
 {
     std::ofstream out(path, std::ios::trunc);
@@ -126,6 +149,13 @@ static void WriteHexCrc(const std::string& path, uint32_t val)
     out << buf;
 }
 
+/**
+ * @brief 从 release.meta（格式 id|tag|updated_at）解析目标固件版本号
+ *
+ * @param path    release.meta 路径
+ * @param out_ver 打包后的版本号 (major<<16)|(minor<<8)|patch
+ * @return true=解析成功
+ */
 static bool ReadReleaseTagVersion(const std::string& path, uint32_t& out_ver)
 {
     std::ifstream in(path);
@@ -197,7 +227,12 @@ static void EnsureFirmwareLoaded()
                  dir.c_str(), fw_bytes_.size(), static_cast<unsigned>(fw_crc32_));
 }
 
-bool NeedOtaUpdate()
+/**
+ * @brief 检查本地固件是否有效且未被标记为回退坏版本
+ *
+ * @return true=本地固件可用作 OTA 候选
+ */
+static bool IsFirmwareEligible()
 {
     EnsureFirmwareLoaded();
     if (!fw_valid_)
@@ -208,22 +243,32 @@ bool NeedOtaUpdate()
     {
         DUST_LOG_WRN("ecat: skipping firmware crc32=0x%08x (marked failed after rollback; remove firmware/failed.crc32 to retry)",
                      static_cast<unsigned>(fw_crc32_));
+        return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Bootloader 阶段判断是否需要执行 OTA 烧录
+ */
+bool NeedOtaUpdate()
+{
+    if (!IsFirmwareEligible())
+    {
         return false;
     }
     return ota_requested_ || !has_flashed_crc_ || fw_crc32_ != flashed_crc32_;
 }
 
+/**
+ * @brief APP 阶段结合下位机上报版本号判断是否需要切回 Bootloader 烧录
+ *
+ * @param mcu_fw_version 下位机 TxPDO 上报的 fw_version
+ */
 bool NeedOtaUpdateForApp(uint32_t mcu_fw_version)
 {
-    EnsureFirmwareLoaded();
-    if (!fw_valid_)
+    if (!IsFirmwareEligible())
     {
-        return false;
-    }
-    if (has_failed_crc_ && fw_crc32_ == failed_crc32_)
-    {
-        DUST_LOG_WRN("ecat: skipping firmware crc32=0x%08x (marked failed after rollback; remove firmware/failed.crc32 to retry)",
-                     static_cast<unsigned>(fw_crc32_));
         return false;
     }
     if (has_fw_tag_ver_ && mcu_fw_version != fw_tag_version_)
@@ -233,16 +278,25 @@ bool NeedOtaUpdateForApp(uint32_t mcu_fw_version)
     return !has_flashed_crc_ || fw_crc32_ != flashed_crc32_;
 }
 
+/**
+ * @brief APP 阶段标记已请求切回 Bootloader 进行 OTA 烧录
+ */
 void RequestOta()
 {
     ota_requested_ = true;
 }
 
+/**
+ * @brief 查询是否处于新固件试运行待确认期
+ */
 bool IsTrialPending()
 {
     return trial_pending_;
 }
 
+/**
+ * @brief APP 确认试运行成功，持久化已烧录 CRC32
+ */
 void ConfirmTrial()
 {
     trial_pending_ = false;
@@ -292,6 +346,9 @@ static void IssueCmd(BootCmd cmd)
     active_boot_cmd_seq_ = boot_cmd_seq_;
 }
 
+/**
+ * @brief 按当前 ota_offset_ 计算分片长度并下发下一帧 WriteChunk
+ */
 static void IssueNextChunk()
 {
     const uint32_t remain = static_cast<uint32_t>(fw_bytes_.size()) - ota_offset_;

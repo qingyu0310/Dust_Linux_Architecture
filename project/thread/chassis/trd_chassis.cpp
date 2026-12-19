@@ -34,6 +34,8 @@ using namespace topic::chassis;
 using namespace topic;
 using namespace alg::pid;
 using topic::ecat_rx_pdo::Control;
+using topic::ecat_rx_pdo::Switch;
+using topic::ecat_rx_pdo::SwitchPos;
 
 static init::Thread thread_ {};
 static std::mutex   var_mutex_;           			// chassis_v / chassis_w 的 shell 访问锁
@@ -164,23 +166,38 @@ static init::Thread::TaskResult Task(void* context)
     }
 
     float v_limit = 0.0f, w_limit = 0.0f, yaw_offset_deg = 0.0f;
+    float nav_vx = 0.0f, nav_vy = 0.0f;
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
         v_limit        = chassis_v;
         w_limit        = chassis_w;
         yaw_offset_deg = chassis_yaw_offset;
+        nav_vx         = chassis_nav_vx;
+        nav_vy         = chassis_nav_vy;
     }
 
     const bool enabled = feedback.remote.IsOn(Control::Robot);
     const bool spin    = feedback.remote.IsOn(Control::Spin);
+    const bool nav     = (feedback.remote.GetSwitch(Switch::Nav) == SwitchPos::Down);
 
     float vx = 0.0f;
     float vy = 0.0f;
 
     if (enabled)
     {
-        const float vx_cmd = feedback.remote.axis[0] * v_limit;
-        const float vy_cmd = feedback.remote.axis[1] * v_limit;
+        float vx_cmd = 0.0f;
+        float vy_cmd = 0.0f;
+        if (nav)
+        {
+            const float v_max = std::fabs(v_limit);
+            vx_cmd = std::clamp(nav_vx, -v_max, v_max);
+            vy_cmd = std::clamp(nav_vy, -v_max, v_max);
+        }
+        else
+        {
+            vx_cmd = feedback.remote.axis[0] * v_limit;
+            vy_cmd = feedback.remote.axis[1] * v_limit;
+        }
 
         const auto&   big_cfg   = thread::gimbal::kBigYawConfig.motor;
         const auto&   small_cfg = thread::gimbal::kSmallYawConfig.motor;
@@ -320,6 +337,8 @@ void thread_join()
 REGISTER_SHELL_VAR("chassis_v",          chassis_v,          var_mutex_);
 REGISTER_SHELL_VAR("chassis_w",          chassis_w,          var_mutex_);
 REGISTER_SHELL_VAR("chassis_yaw_offset", chassis_yaw_offset, var_mutex_);
+REGISTER_SHELL_VAR("chassis_nav_vx",     chassis_nav_vx,     var_mutex_);
+REGISTER_SHELL_VAR("chassis_nav_vy",     chassis_nav_vy,     var_mutex_);
 
 REGISTER_INIT(thread_init, LateInit, Mid, "chassis_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "chassis_start");
