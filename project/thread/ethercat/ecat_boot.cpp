@@ -59,6 +59,9 @@ static std::vector<uint8_t> fw_bytes_            {};               // 本地固�
 static uint32_t             fw_crc32_            = 0;              // 本地固件 IEEE CRC32
 static bool                 has_flashed_crc_     = false;          // 是否已读到 flashed.crc32
 static uint32_t             flashed_crc32_       = 0;              // 已确认成功运行的固件 CRC32
+static bool                 has_flashed_mcu_id_  = false;          // flashed.crc32 是否附带下位机上报的 fw_version/git_hash
+static uint32_t             flashed_mcu_ver_     = 0;              // 已确认固件在下位机侧上报的 fw_version
+static uint32_t             flashed_mcu_git_     = 0;              // 已确认固件在下位机侧上报的 git_hash
 static bool                 has_failed_crc_      = false;          // 是否已读到 failed.crc32
 static uint32_t             failed_crc32_        = 0;              // 试运行回退过的坏固件 CRC32
 static bool                 has_fw_tag_ver_      = false;          // 是否已从 release.meta 解析出版本号
@@ -157,6 +160,44 @@ static void WriteHexCrc(const std::string& path, uint32_t val)
  * @param out_ver 打包后的版本号 (major<<16)|(minor<<8)|patch
  * @return true=解析成功
  */
+static bool ReadFlashedRecord(const std::string& path, uint32_t& out_crc, bool& has_mcu_id, uint32_t& out_ver, uint32_t& out_git)
+{
+    std::ifstream in(path);
+    if (!in.is_open())
+    {
+        return false;
+    }
+    std::string line;
+    std::getline(in, line);
+    if (line.empty())
+    {
+        return false;
+    }
+    unsigned crc = 0, ver = 0, git = 0;
+    const int n = std::sscanf(line.c_str(), "%x|%x|%x", &crc, &ver, &git);
+    if (n < 1)
+    {
+        return false;
+    }
+    out_crc    = static_cast<uint32_t>(crc);
+    has_mcu_id = (n == 3);
+    out_ver    = static_cast<uint32_t>(ver);
+    out_git    = static_cast<uint32_t>(git);
+    return true;
+}
+
+static void WriteFlashedRecord(const std::string& path, uint32_t crc, uint32_t ver, uint32_t git)
+{
+    std::ofstream out(path, std::ios::trunc);
+    if (!out.is_open())
+    {
+        return;
+    }
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "0x%08x|0x%08x|0x%08x\n",
+                  static_cast<unsigned>(crc), static_cast<unsigned>(ver), static_cast<unsigned>(git));
+    out << buf;
+}
 static bool ReadReleaseTagVersion(const std::string& path, uint32_t& out_ver)
 {
     std::ifstream in(path);
@@ -198,7 +239,7 @@ static void EnsureFirmwareLoaded()
     fw_checked_ = true;
 
     const std::string dir = FirmwareDir();
-    has_flashed_crc_ = ReadHexCrc(dir + "/flashed.crc32", flashed_crc32_);
+    has_flashed_crc_ = ReadFlashedRecord(dir + "/flashed.crc32", flashed_crc32_, has_flashed_mcu_id_, flashed_mcu_ver_, flashed_mcu_git_);
     has_failed_crc_  = ReadHexCrc(dir + "/failed.crc32", failed_crc32_);
     has_fw_tag_ver_  = ReadReleaseTagVersion(dir + "/release.meta", fw_tag_version_);
 
@@ -269,17 +310,26 @@ bool NeedOtaUpdate()
  *
  * @param mcu_fw_version 下位机 TxPDO 上报的 fw_version
  */
-bool NeedOtaUpdateForApp(uint32_t mcu_fw_version)
+bool NeedOtaUpdateForApp(uint32_t mcu_fw_version, uint32_t mcu_git_hash)
 {
     if (!IsFirmwareEligible())
     {
         return false;
     }
-    if (has_fw_tag_ver_ && mcu_fw_version != fw_tag_version_)
+    if (has_flashed_crc_ && fw_crc32_ == flashed_crc32_)
     {
-        return true;
+        // 本地这包已经成功烧过：仅当板子被换成不同 fw_version/git_hash 时才重烧
+        if (has_flashed_mcu_id_)
+        {
+            return mcu_fw_version != flashed_mcu_ver_ || mcu_git_hash != flashed_mcu_git_;
+        }
+        if (has_fw_tag_ver_ && mcu_fw_version != fw_tag_version_)
+        {
+            return true;
+        }
+        return false;
     }
-    return !has_flashed_crc_ || fw_crc32_ != flashed_crc32_;
+    return true;
 }
 
 /**
@@ -299,18 +349,24 @@ bool IsTrialPending()
 }
 
 /**
- * @brief APP 确认试运行成功，持久化已烧录 CRC32
+ * @brief APP 确认试运行成功，持久化已烧录 CRC32 与下位机上报版本指纹
  */
-void ConfirmTrial()
+void ConfirmTrial(uint32_t mcu_fw_version, uint32_t mcu_git_hash)
 {
     trial_pending_ = false;
     ota_requested_ = false;
     if (fw_valid_)
     {
-        flashed_crc32_   = fw_crc32_;
-        has_flashed_crc_ = true;
-        WriteHexCrc(FirmwareDir() + "/flashed.crc32", fw_crc32_);
-        DUST_LOG_OK("ecat: firmware update confirmed (crc32=0x%08x)", static_cast<unsigned>(fw_crc32_));
+        flashed_crc32_      = fw_crc32_;
+        has_flashed_crc_    = true;
+        flashed_mcu_ver_    = mcu_fw_version;
+        flashed_mcu_git_    = mcu_git_hash;
+        has_flashed_mcu_id_ = true;
+        WriteFlashedRecord(FirmwareDir() + "/flashed.crc32", fw_crc32_, mcu_fw_version, mcu_git_hash);
+        DUST_LOG_OK("ecat: firmware update confirmed (crc32=0x%08x fw=0x%08x git=0x%07x)",
+                    static_cast<unsigned>(fw_crc32_),
+                    static_cast<unsigned>(mcu_fw_version),
+                    static_cast<unsigned>(mcu_git_hash));
     }
 }
 

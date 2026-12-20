@@ -121,14 +121,15 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
 
         if (boot::IsTrialPending())
         {
-            boot::ConfirmTrial();
+            boot::ConfirmTrial(inputs.fw_version, inputs.git_hash);
         }
-        else if (boot::NeedOtaUpdateForApp(inputs.fw_version))
+        else if (boot::NeedOtaUpdateForApp(inputs.fw_version, inputs.git_hash))
         {
             boot::RequestOta();
             reset_to_boot_ = true;
-            DUST_LOG_INF("ecat: firmware mismatch (mcu=v%u.%u.%u%s), requesting APP reset to Bootloader (node_cmd=1)",
-                         major, minor, patch, dirty ? "-dirty" : "");
+            DUST_LOG_INF("ecat: firmware mismatch (mcu=v%u.%u.%u%s git=0x%07x), requesting APP reset to Bootloader (node_cmd=1)",
+                         major, minor, patch, dirty ? "-dirty" : "",
+                         static_cast<unsigned>(inputs.git_hash));
         }
     }
 
