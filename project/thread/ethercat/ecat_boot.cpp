@@ -51,6 +51,7 @@ static uint32_t             active_boot_cmd_seq_ = 0;              // 当前等�
 static bool                 jump_pending_        = false;          // 已发送 JumpApp，等待跳转断链重连
 static bool                 no_valid_app_warned_ = false;          // 无有效 APP 告警抑制（只报一次）
 static bool                 interrupted_warned_  = false;          // 上次打断/回退告警抑制（只报一次）
+static bool                 failed_skip_warned_  = false;          // 跳过坏固件告警抑制（只报一次）
 
 static bool                 fw_checked_          = false;          // 是否已加载过本地固件
 static bool                 fw_valid_            = false;          // 本地 zephyr.bin 是否有效
@@ -241,8 +242,11 @@ static bool IsFirmwareEligible()
     }
     if (has_failed_crc_ && fw_crc32_ == failed_crc32_)
     {
-        DUST_LOG_WRN("ecat: skipping firmware crc32=0x%08x (marked failed after rollback; remove firmware/failed.crc32 to retry)",
-                     static_cast<unsigned>(fw_crc32_));
+        if (!failed_skip_warned_)
+        {
+            failed_skip_warned_ = true;
+            DUST_LOG_WRN("ecat: skipping firmware crc32=0x%08x (marked failed after rollback; remove firmware/failed.crc32 to retry)", static_cast<unsigned>(fw_crc32_));
+        }
         return false;
     }
     return true;
@@ -430,9 +434,11 @@ void HandleRx(const RawPdo& in)
                      BootStateName(boot_in.boot_state));
     }
 
-    // 试运行看门狗回退保护：记录坏版本 CRC32，避免重复烧录同一份崩溃固件
-    if ((boot_in.boot_state == BootState::RolledBack || (boot_in.interrupted & 0x04u) != 0) &&
-        (trial_pending_ || (fw_valid_ && boot_in.target_crc32 == fw_crc32_)))
+    // 试运行看门狗回退或跳转后直接掉回 Bootloader（app_valid=0）：记录坏版本 CRC32，避免死循环重刷
+    const bool bounced_from_trial = trial_pending_ && (boot_in.boot_state != BootState::Trial);
+    if (bounced_from_trial ||
+        ((boot_in.boot_state == BootState::RolledBack || (boot_in.interrupted & 0x04u) != 0) &&
+         (trial_pending_ || (fw_valid_ && boot_in.target_crc32 == fw_crc32_))))
     {
         trial_pending_ = false;
         if (fw_valid_ && (!has_failed_crc_ || failed_crc32_ != fw_crc32_))
@@ -440,8 +446,10 @@ void HandleRx(const RawPdo& in)
             failed_crc32_   = fw_crc32_;
             has_failed_crc_ = true;
             WriteHexCrc(FirmwareDir() + "/failed.crc32", fw_crc32_);
-            DUST_LOG_ERR("ecat: firmware crc32=0x%08x rolled back, marked as failed",
-                         static_cast<unsigned>(fw_crc32_));
+            DUST_LOG_ERR("ecat: firmware crc32=0x%08x trial failed (state=%s app_valid=%u), marked as failed",
+                         static_cast<unsigned>(fw_crc32_),
+                         BootStateName(boot_in.boot_state),
+                         static_cast<unsigned>(boot_in.app_valid));
         }
     }
 
@@ -546,8 +554,8 @@ void HandleRx(const RawPdo& in)
         return;
     }
 
-    // 需要 OTA 更新（或正常区无有效 APP 且本地有固件）
-    if (ota_state_ == OtaState::Idle && fw_valid_ && (NeedOtaUpdate() || boot_in.app_valid == 0))
+    // 需要 OTA 更新（或正常区无有效 APP 且本地有可用未失败固件）
+    if (ota_state_ == OtaState::Idle && IsFirmwareEligible() && (NeedOtaUpdate() || boot_in.app_valid == 0))
     {
         if (boot_in.boot_state == BootState::RxVerified &&
             boot_in.target_size == fw_bytes_.size() && boot_in.target_crc32 == fw_crc32_)
