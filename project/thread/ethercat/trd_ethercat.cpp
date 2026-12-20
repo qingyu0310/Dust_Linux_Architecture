@@ -239,7 +239,7 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
  */
 bool thread_init()
 {
-    config_.interface_name = "enp3s0";
+    config_.interface_name = "enp2s0";
 
     while (!init::SignalStopRequested() && !ecat_.Init(config_))
     {
