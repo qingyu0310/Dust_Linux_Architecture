@@ -168,12 +168,14 @@ public:
 
 private:
     void ResetAll();
+
     void StepSmallYawCalib(const motor::Feedback& big_raw,
                            const motor::Feedback& small_raw,
                            const motor::Joint& big_joint,
                            const motor::Joint& small_joint,
                            float dt,
                            Output& out);
+						   
     void StepDownPitchCalib(const motor::Feedback& big_raw,
                             const motor::Feedback& small_raw,
                             const motor::Feedback& down_raw,
@@ -213,55 +215,55 @@ private:
 
     enum class CalibPhase : uint8_t
     {
-        Idle       = 0,   // 未在标定
-        SeekPos    = 1,   // 轻推向正限位
-        SeekNeg    = 2,   // 轻推向负限位
-        ReturnZero = 3,   // 标定完成，回正到新零点后自动退出
+        Idle       = 0,   						// 未在标定
+        SeekPos    = 1,   						// 轻推向正限位
+        SeekNeg    = 2,   						// 轻推向负限位
+        ReturnZero = 3,   						// 标定完成，回正到新零点后自动退出
     };
 
     enum class DownCalibPhase : uint8_t
     {
-        Idle         = 0,   // 未在标定
-        WaitSmallYaw = 1,   // 先等小 yaw 回零
-        SeekNeg      = 2,   // 慢速下行碰最低硬限位（设为 0°）
-        SeekPos      = 3,   // 慢速上行碰最高硬限位
-        ReturnTarget = 4,   // 平滑回到当前 lift_cmd 目标角后退出
+        Idle         = 0,   					// 未在标定
+        WaitSmallYaw = 1,   					// 先等小 yaw 回零
+        SeekNeg      = 2,   					// 慢速下行碰最低硬限位（设为 0°）
+        SeekPos      = 3,   					// 慢速上行碰最高硬限位
+        ReturnTarget = 4,   					// 平滑回到当前 lift_cmd 目标角后退出
     };
 
     struct SmallCalibState
     {
         CalibPhase phase       = CalibPhase::Idle;
-        float      big_target  = 0.0f;   // 标定期间锁定的大 yaw 关节角 rad
-        float      small_target = 0.0f;  // 标定期间慢速递增的小 yaw 目标角 rad
-        float      timer       = 0.0f;   // 当前阶段总计时 s
-        float      stall_timer = 0.0f;   // 顶住限位零速保持计时 s
-        float      pos_raw     = 0.0f;   // 正限位原始电机角 rad
-        float      neg_raw     = 0.0f;   // 负限位原始电机角 rad
+        float      big_target  = 0.0f;   		// 标定期间锁定的大 yaw 关节角 rad
+        float      small_target = 0.0f;  		// 标定期间慢速递增的小 yaw 目标角 rad
+        float      timer       = 0.0f;   		// 当前阶段总计时 s
+        float      stall_timer = 0.0f;   		// 顶住限位零速保持计时 s
+        float      pos_raw     = 0.0f;   		// 正限位原始电机角 rad
+        float      neg_raw     = 0.0f;   		// 负限位原始电机角 rad
     };
 
     struct DownCalibState
     {
         DownCalibPhase phase       = DownCalibPhase::Idle;
-        float          big_lock    = 0.0f;   // 标定期间锁定的大 yaw 关节角 rad
-        float          target      = 0.0f;   // 平滑目标角 rad
-        float          timer       = 0.0f;   // 当前阶段总计时 s
-        float          stall_timer = 0.0f;   // 顶住限位零速保持计时 s
-        float          neg_raw     = 0.0f;   // 最低限位原始电机角 rad
-        float          pos_raw     = 0.0f;   // 最高限位原始电机角 rad
+        float          big_lock    = 0.0f;   	// 标定期间锁定的大 yaw 关节角 rad
+        float          target      = 0.0f;   	// 平滑目标角 rad
+        float          timer       = 0.0f;   	// 当前阶段总计时 s
+        float          stall_timer = 0.0f;   	// 顶住限位零速保持计时 s
+        float          neg_raw     = 0.0f;  	// 最低限位原始电机角 rad
+        float          pos_raw     = 0.0f;   	// 最高限位原始电机角 rad
     };
 
     struct SoloState
     {
-        bool  small_active = false;   // 锁大 yaw 单测小 yaw
-        float big_lock     = 0.0f;    // 单测小 yaw 期间锁定的大 yaw 关节角 rad
-        bool  big_active   = false;   // 锁小 yaw 单测大 yaw
+        bool  small_active = false;   			// 锁大 yaw 单测小 yaw
+        float big_lock     = 0.0f;    			// 单测小 yaw 期间锁定的大 yaw 关节角 rad
+        bool  big_active   = false;   			// 锁小 yaw 单测大 yaw
     };
 
     struct LiftState
     {
-        uint8_t cmd        = 1;       // 1=抬升（45°） 0=下降（0°）
-        bool    hold_valid = false;   // 等待小 yaw 回零期间是否已锁存下 pitch 当前角度
-        float   hold_pos   = 0.0f;    // 等待期间下 pitch 保持角 rad
+        uint8_t cmd        = 1;       			// 1=抬升（45°） 0=下降（0°）
+        bool    hold_valid = false;   			// 等待小 yaw 回零期间是否已锁存下 pitch 当前角度
+        float   hold_pos   = 0.0f;    			// 等待期间下 pitch 保持角 rad
     };
 
     struct AxisTargets
@@ -279,16 +281,19 @@ private:
         float down      = 0.0f;
     };
 
-    YawCoop   yaw_coop_   {};   // 大小 yaw 协同分配器（小 yaw 优先）
-    BigYaw    big_yaw_    {};   // 大 yaw
-    SmallYaw  small_yaw_  {};   // 小 yaw
-    PitchUp   pitch_up_   {};   // 上 pitch
-    PitchDown pitch_down_ {};   // 下 pitch
+    YawCoop   yaw_coop_   {};   			    // 大小 yaw 协同分配器（小 yaw 优先）
+    BigYaw    big_yaw_    {};   			    // 大 yaw
+    SmallYaw  small_yaw_  {};   				// 小 yaw
+    PitchUp   pitch_up_   {};   				// 上 pitch
+    PitchDown pitch_down_ {};   				// 下 pitch
 
-    mutable std::mutex control_mutex_;         // 保护 shell 可写状态
-    uint8_t    shell_cmd_         = 0;         // 0=正常 1=失能 2=小 yaw 标零 3=单测小 yaw 4=单测大 yaw 5=下 pitch 标限位(最低=0°)
-    bool       over_torque_latch_ = false;     // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
-    uint16_t   sat_frames_[kSlotCount] {};     // 各轴连续满幅饱和拍数
+    mutable std::mutex control_mutex_;          // 保护 shell 可写状态
+
+    uint8_t    shell_cmd_ = 0;         		    // 0=正常 1=失能 2=小 yaw 标零 3=单测小 yaw 4=单测大 yaw 5=下 pitch 标限位(最低=0°)
+ 
+    bool       over_torque_latch_ = false;      // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
+	
+    uint16_t   sat_frames_[kSlotCount] {};      // 各轴连续满幅饱和拍数
 
     SmallCalibState small_calib_ {};
     DownCalibState  down_calib_  {};

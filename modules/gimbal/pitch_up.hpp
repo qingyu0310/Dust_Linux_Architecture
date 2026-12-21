@@ -164,14 +164,15 @@ public:
     float LastDisturbance() const { return last_disturbance_; }  // 本拍 ESO 扰动估计 rad/s²（诊断用）
 
 private:
-    Config                config_ {};           // 静态配置，Init 后不变
-    alg::lqr::Lqr<2, 1>   lqr_ {};              // 反馈增益（离线整定）
-    alg::observer::Eso<3> eso_ {};              // 三阶 LESO：θ / θ̇ / 总扰动
-    float                 last_eso_u_       = 0.0f;  // ESO 用的上一拍扣除显式前馈后的实际力矩
-    float                 last_error_       = 0.0f;  // 本拍角度误差（诊断）
-    float                 last_disturbance_ = 0.0f;  // 本拍 ESO 扰动估计（诊断）
-    bool                  eso_ready_        = false; // ESO 是否已按实测 dt 初始化
-    float                 standstill_div_   = 0.0f;  // 停住时的降频计数
+    Config                config_ {};           	 	// 静态配置，Init 后不变
+    alg::lqr::Lqr<2, 1>   lqr_ {};              	 	// 反馈增益（离线整定）
+    alg::observer::Eso<3> eso_ {};              	 	// 三阶 LESO：θ / θ̇ / 总扰动
+
+    float                 last_eso_u_       = 0.0f;  	// ESO 用的上一拍扣除显式前馈后的实际力矩
+    float                 last_error_       = 0.0f;  	// 本拍角度误差（诊断）
+    float                 last_disturbance_ = 0.0f;  	// 本拍 ESO 扰动估计（诊断）
+    bool                  eso_ready_        = false; 	// ESO 是否已按实测 dt 初始化
+    float                 standstill_div_   = 0.0f;  	// 停住时的降频计数
 };
 
 } // namespace modules::gimbal

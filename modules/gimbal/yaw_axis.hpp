@@ -164,28 +164,28 @@ public:
             return 0.0f;
         }
 
-        if (!pos_ready_)
+        if (!unwrap_.ready)
         {
-            prev_raw_  = joint.position;
-            unwrapped_ = joint.position;
-            pos_ready_ = true;
+            unwrap_.prev      = joint.position;
+            unwrap_.unwrapped = joint.position;
+            unwrap_.ready     = true;
         }
-        unwrapped_ += Wrap(joint.position - prev_raw_);
-        prev_raw_   = joint.position;
+        unwrap_.unwrapped += Wrap(joint.position - unwrap_.prev);
+        unwrap_.prev       = joint.position;
 
         float disturbance = 0.0f;
         if (config_.eso_bandwidth > 0.0f)
         {
-            if (!eso_ready_)
+            if (!eso_state_.ready)
             {
                 eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0);
-                eso_ready_ = true;
+                eso_state_.ready = true;
             }
 
-            if (std::fabs(joint.omega) >= config_.speed_thresh || ++standstill_div_ >= config_.freeze_div)
+            if (std::fabs(joint.omega) >= config_.speed_thresh || ++eso_state_.standstill_div >= config_.freeze_div)
             {
-                standstill_div_ = 0.0f;
-                disturbance     = eso_.Update(unwrapped_, last_torque_);
+                eso_state_.standstill_div = 0.0f;
+                disturbance               = eso_.Update(unwrap_.unwrapped, eso_state_.last_torque);
             }
             else
             {
@@ -201,31 +201,31 @@ public:
 
         const float omega_filt = FilterOmega(in.big_world_omega, dt);
 
-        if (!target_ready_)
+        if (!target_vel_.ready)
         {
-            prev_target_    = in.target;
-            lpf_target_vel_ = 0.0f;
-            target_ready_   = true;
+            target_vel_.prev  = in.target;
+            target_vel_.lpf   = 0.0f;
+            target_vel_.ready = true;
         }
-        float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - prev_target_) / dt : 0.0f;
+        float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - target_vel_.prev) / dt : 0.0f;
         raw_target_vel       = std::clamp(raw_target_vel, -4.0f, 4.0f);
-        prev_target_         = in.target;
+        target_vel_.prev     = in.target;
 		
         if (dt > 0.0f)
         {
             const float rc    = 1.0f / (6.283185307179586f * 25.0f);
             const float alpha = dt / (rc + dt);
-            lpf_target_vel_ += alpha * (raw_target_vel - lpf_target_vel_);
+            target_vel_.lpf  += alpha * (raw_target_vel - target_vel_.lpf);
         }
 
-        const float ff   =  config_.ff_vel * lpf_target_vel_ + config_.ff_react * in.small_joint_torque;
+        const float ff   =  config_.ff_vel * target_vel_.lpf + config_.ff_react * in.small_joint_torque;
         const float fric = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
         alg::lqr::Lqr<2, 1>::State state;
         state << error, omega_filt;
 
-        const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
-        last_torque_       = torque;
+        const float torque     = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
+        eso_state_.last_torque = torque;
 
         return torque;
     }
@@ -233,17 +233,10 @@ public:
     void OnReset()
     {
         eso_.Reset();
-        pos_ready_      = false;
-        eso_ready_      = false;
-        notch_ready_    = false;
-        target_ready_   = false;
-        last_torque_    = 0.0f;
-        standstill_div_ = 0.0f;
-        notch_z1_       = 0.0f;
-        notch_z2_       = 0.0f;
-        lpf_omega_      = 0.0f;
-        prev_target_    = 0.0f;
-        lpf_target_vel_ = 0.0f;
+        unwrap_     = UnwrapState {};
+        eso_state_  = EsoState {};
+        filter_     = OmegaFilterState {};
+        target_vel_ = TargetVelState {};
     }
 
 private:
@@ -254,26 +247,26 @@ private:
         // 1) 二阶 Biquad 陷波：精准衰减 12.5 Hz 大小 yaw 耦合共振，低频段（0~5 Hz）几乎无相移
         if (config_.notch_hz > 0.0f && config_.notch_q > 0.0f && dt > 0.0f)
         {
-            if (!notch_ready_)
+            if (!filter_.notch_ready)
             {
-                const float w0    = 6.283185307179586f * config_.notch_hz * dt;
-                const float alpha = std::sin(w0) / (2.0f * config_.notch_q);
-                const float cs    = std::cos(w0);
+                const float w0     = 6.283185307179586f * config_.notch_hz * dt;
+                const float alpha  = std::sin(w0) / (2.0f * config_.notch_q);
+                const float cs     = std::cos(w0);
                 const float inv_a0 = 1.0f / (1.0f + alpha);
-                notch_b0_   = inv_a0;
-                notch_b1_   = -2.0f * cs * inv_a0;
-                notch_b2_   = inv_a0;
-                notch_a1_   = notch_b1_;
-                notch_a2_   = (1.0f - alpha) * inv_a0;
-                notch_z1_   = 0.0f;
-                notch_z2_   = 0.0f;
-                lpf_omega_  = x;
-                notch_ready_ = true;
+                filter_.b0          = inv_a0;
+                filter_.b1          = -2.0f * cs * inv_a0;
+                filter_.b2          = inv_a0;
+                filter_.a1          = filter_.b1;
+                filter_.a2          = (1.0f - alpha) * inv_a0;
+                filter_.z1          = 0.0f;
+                filter_.z2          = 0.0f;
+                filter_.lpf_omega   = x;
+                filter_.notch_ready = true;
             }
 
-            const float out = notch_b0_ * y + notch_z1_;
-            notch_z1_ = notch_b1_ * y - notch_a1_ * out + notch_z2_;
-            notch_z2_ = notch_b2_ * y - notch_a2_ * out;
+            const float out = filter_.b0 * y + filter_.z1;
+            filter_.z1      = filter_.b1 * y - filter_.a1 * out + filter_.z2;
+            filter_.z2      = filter_.b2 * y - filter_.a2 * out;
             y = out;
         }
 
@@ -282,8 +275,8 @@ private:
         {
             const float rc    = 1.0f / (6.283185307179586f * config_.omega_lpf_hz);
             const float alpha = dt / (rc + dt);
-            lpf_omega_ += alpha * (y - lpf_omega_);
-            y = lpf_omega_;
+            filter_.lpf_omega += alpha * (y - filter_.lpf_omega);
+            y = filter_.lpf_omega;
         }
 
         return y;
@@ -294,27 +287,47 @@ private:
         return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(rad)));
     }
 
-    Config                config_ {};
-    alg::lqr::Lqr<2, 1>   lqr_ {};
-    alg::observer::Eso<3> eso_ {};
-    float                 prev_raw_       = 0.0f;
-    float                 unwrapped_      = 0.0f;
-    float                 last_torque_    = 0.0f;
-    float                 standstill_div_ = 0.0f;
-    float                 notch_b0_       = 1.0f;
-    float                 notch_b1_       = 0.0f;
-    float                 notch_b2_       = 0.0f;
-    float                 notch_a1_       = 0.0f;
-    float                 notch_a2_       = 0.0f;
-    float                 notch_z1_       = 0.0f;
-    float                 notch_z2_       = 0.0f;
-    float                 lpf_omega_      = 0.0f;
-    float                 prev_target_    = 0.0f;
-    float                 lpf_target_vel_ = 0.0f;
-    bool                  pos_ready_      = false;
-    bool                  eso_ready_      = false;
-    bool                  notch_ready_    = false;
-    bool                  target_ready_   = false;
+    struct UnwrapState
+    {
+        float prev      = 0.0f;    // 上一拍原始角 rad
+        float unwrapped = 0.0f;    // 连续解卷角 rad
+        bool  ready     = false;   // 是否已初始化基准角
+    };
+
+    struct EsoState
+    {
+        float last_torque    = 0.0f;    // 上一拍限幅后实际力矩 N·m
+        float standstill_div = 0.0f;    // 停住降频计数
+        bool  ready          = false;   // ESO 是否已按实测 dt 初始化
+    };
+
+    struct OmegaFilterState
+    {
+        float b0          = 1.0f;    // 二阶陷波前向系数 b0
+        float b1          = 0.0f;    // 二阶陷波前向系数 b1
+        float b2          = 0.0f;    // 二阶陷波前向系数 b2
+        float a1          = 0.0f;    // 二阶陷波反馈系数 a1
+        float a2          = 0.0f;    // 二阶陷波反馈系数 a2
+        float z1          = 0.0f;    // 陷波延迟状态 z1
+        float z2          = 0.0f;    // 陷波延迟状态 z2
+        float lpf_omega   = 0.0f;    // 角速度一阶低通状态 rad/s
+        bool  notch_ready = false;   // 陷波器是否已按实测 dt 初始化
+    };
+
+    struct TargetVelState
+    {
+        float prev  = 0.0f;    // 上一拍目标角 rad
+        float lpf   = 0.0f;    // 低通后的目标角速度 rad/s
+        bool  ready = false;   // 是否已初始化上一拍目标角
+    };
+
+    Config                config_ {};          // 静态配置，Init 后不变
+    alg::lqr::Lqr<2, 1>   lqr_ {};             // 反馈增益（离线整定）
+    alg::observer::Eso<3> eso_ {};             // 三阶 LESO：θ / θ̇ / 总扰动
+    UnwrapState           unwrap_     {};      // 多圈解卷状态
+    EsoState              eso_state_  {};      // ESO 运行状态
+    OmegaFilterState      filter_     {};      // 角速度滤波状态（陷波 + 低通）
+    TargetVelState        target_vel_ {};      // 目标角速度前馈状态
 };
 
 /**
@@ -370,28 +383,28 @@ public:
             return 0.0f;
         }
 
-        if (!pos_ready_)
+        if (!unwrap_.ready)
         {
-            prev_raw_  = in.world_yaw;
-            unwrapped_ = in.world_yaw;
-            pos_ready_ = true;
+            unwrap_.prev      = in.world_yaw;
+            unwrap_.unwrapped = in.world_yaw;
+            unwrap_.ready     = true;
         }
-        unwrapped_ += Wrap(in.world_yaw - prev_raw_);
-        prev_raw_   = in.world_yaw;
+        unwrap_.unwrapped += Wrap(in.world_yaw - unwrap_.prev);
+        unwrap_.prev       = in.world_yaw;
 
         float disturbance = 0.0f;
         if (config_.eso_bandwidth > 0.0f)
         {
-            if (!eso_ready_)
+            if (!eso_state_.ready)
             {
                 eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0);
-                eso_ready_ = true;
+                eso_state_.ready = true;
             }
 
-            if (std::fabs(joint.omega) >= config_.speed_thresh || ++standstill_div_ >= config_.freeze_div)
+            if (std::fabs(joint.omega) >= config_.speed_thresh || ++eso_state_.standstill_div >= config_.freeze_div)
             {
-                standstill_div_ = 0.0f;
-                disturbance     = eso_.Update(unwrapped_, last_torque_);
+                eso_state_.standstill_div = 0.0f;
+                disturbance               = eso_.Update(unwrap_.unwrapped, eso_state_.last_torque);
             }
             else
             {
@@ -408,27 +421,25 @@ public:
         alg::lqr::Lqr<2, 1>::State state;
         state << error, in.world_omega;
 
-        if (!target_ready_)
+        if (!target_vel_.ready)
         {
-            prev_target_    = in.target;
-            lpf_target_vel_ = 0.0f;
-            target_ready_   = true;
+            target_vel_.prev  = in.target;
+            target_vel_.lpf   = 0.0f;
+            target_vel_.ready = true;
         }
-        float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - prev_target_) / dt : 0.0f;
+        float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - target_vel_.prev) / dt : 0.0f;
         raw_target_vel       = std::clamp(raw_target_vel, -8.0f, 8.0f);
-        prev_target_         = in.target;
+        target_vel_.prev     = in.target;
 
         if (dt > 0.0f)
         {
             const float rc    = 1.0f / (6.283185307179586f * 20.0f);
             const float alpha = dt / (rc + dt);
-            lpf_target_vel_ += alpha * (raw_target_vel - lpf_target_vel_);
+            target_vel_.lpf  += alpha * (raw_target_vel - target_vel_.lpf);
         }
 
-        const float ff   = config_.ff_vel * lpf_target_vel_;
-        const float fric = (config_.fric_smooth > 0.0f)
-                         ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth)
-                         : 0.0f;
+        const float ff     = config_.ff_vel * target_vel_.lpf;
+        const float fric   = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
         const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
 
@@ -438,7 +449,7 @@ public:
             return 0.0f;
         }
 
-        last_torque_ = torque;
+        eso_state_.last_torque = torque;
 
         return torque;
     }
@@ -446,13 +457,9 @@ public:
     void OnReset()
     {
         eso_.Reset();
-        pos_ready_      = false;
-        eso_ready_      = false;
-        target_ready_   = false;
-        last_torque_    = 0.0f;
-        standstill_div_ = 0.0f;
-        prev_target_    = 0.0f;
-        lpf_target_vel_ = 0.0f;
+        unwrap_     = UnwrapState {};
+        eso_state_  = EsoState {};
+        target_vel_ = TargetVelState {};
     }
 
 private:
@@ -461,18 +468,33 @@ private:
         return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(rad)));
     }
 
-    Config                config_ {};
-    alg::lqr::Lqr<2, 1>   lqr_ {};
-    alg::observer::Eso<3> eso_ {};
-    float                 prev_raw_       = 0.0f;
-    float                 unwrapped_      = 0.0f;
-    float                 last_torque_    = 0.0f;
-    float                 standstill_div_ = 0.0f;
-    float                 prev_target_    = 0.0f;
-    float                 lpf_target_vel_ = 0.0f;
-    bool                  pos_ready_      = false;
-    bool                  eso_ready_      = false;
-    bool                  target_ready_   = false;
+    struct UnwrapState
+    {
+        float prev      = 0.0f;    // 上一拍原始角 rad
+        float unwrapped = 0.0f;    // 连续解卷角 rad
+        bool  ready     = false;   // 是否已初始化基准角
+    };
+
+    struct EsoState
+    {
+        float last_torque    = 0.0f;    // 上一拍限幅后实际力矩 N·m
+        float standstill_div = 0.0f;    // 停住降频计数
+        bool  ready          = false;   // ESO 是否已按实测 dt 初始化
+    };
+
+    struct TargetVelState
+    {
+        float prev  = 0.0f;    // 上一拍目标角 rad
+        float lpf   = 0.0f;    // 低通后的目标角速度 rad/s
+        bool  ready = false;   // 是否已初始化上一拍目标角
+    };
+
+    Config                config_ {};          // 静态配置，Init 后不变
+    alg::lqr::Lqr<2, 1>   lqr_ {};             // 反馈增益（离线整定）
+    alg::observer::Eso<3> eso_ {};             // 三阶 LESO：θ / θ̇ / 总扰动
+    UnwrapState           unwrap_     {};      // 多圈解卷状态
+    EsoState              eso_state_  {};      // ESO 运行状态
+    TargetVelState        target_vel_ {};      // 目标角速度前馈状态
 };
 
 } // namespace modules::gimbal
