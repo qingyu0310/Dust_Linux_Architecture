@@ -1,29 +1,32 @@
-# 上位机 EtherCAT PDO 摩擦轮增量修改说明
+# 上位机 EtherCAT PDO 布局更新说明（含摩擦轮与拨弹盘）
 
-> 对应 `sentinel` 最新代码（commit `c261b9d`），在**不改变任何既有字段偏移**的前提下，于 TxPDO 与 RxPDO 尾部保留区新增摩擦轮（`CAN3`，DJI `0x201` / `0x202`）反馈与控制字段，双向总长仍固定为 **256 字节**（`#pragma pack(push, 1)`，小端序）。
+> 对应 `sentinel` 最新整理后的 [pdo_layout.hpp](file:///E:/Zephyr/projects/sentinel/project/thread/ecat/pdo_layout.hpp)，相关字段已按“帧头/传感器 → 电机（DJI 连续 + 达妙）→ 固件/OTA 信息”分组排列，双向总长固定 **256 字节**（`#pragma pack(push, 1)`，小端序）。
 
 ---
 
 ## 一、TxPDO（`PdoInputs`，下位机 → 上位机，256 B）
 
-在 `ota_timestamp` 之后新增 `friction_feedback[2]`：
-
 | 偏移 | 长度 | 类型 | 字段名 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `+0`..`+164` | 165 B | — | `header` / `remote` / `imu` / `dji_feedback[4]` / `gimbal_feedback[4]` | **保持不变** |
-| `+165` | 4 B | `uint32_t` | `fw_version` | **保持不变** |
-| `+169` | 4 B | `uint32_t` | `git_hash` | **保持不变** |
-| `+173` | 1 B | `uint8_t` | `flash_source` | **保持不变**（`0=Unknown, 1=Ota, 2=Manual`） |
-| `+174` | 8 B | `uint64_t` | `ota_timestamp` | **保持不变** |
-| **`+182`** | **18 B** | **`DjiMotorFeedback[2]`** | **`friction_feedback[2]`** | **新增**：槽 0 ↔ `CAN3 0x201`，槽 1 ↔ `CAN3 0x202` |
-| `+200` | 56 B | `uint8_t[56]` | `padding` | 原 `74 B` 缩减为 `56 B` |
+| `+0` | 16 B | `FeedbackHeader` | `header` | 魔数 `0x31424450` / `feedback_seq` / `node_mode` / `boot_state` / `mcu_tick_us` |
+| `+16` | 29 B | `RemoteFeedback` | `remote` | 遥控器反馈 |
+| `+45` | 32 B | `ImuFeedback` | `imu` | IMU 反馈 |
+| `+77` | 36 B | `DjiMotorFeedback[4]` | `dji_feedback[4]` | 底盘四轮（`CAN1 0x201–0x204`） |
+| **`+113`** | **18 B** | **`DjiMotorFeedback[2]`** | **`friction_feedback[2]`** | **摩擦轮双电机**（`CAN3 0x201–0x202`） |
+| **`+131`** | **9 B** | **`DjiMotorFeedback`** | **`feeder_feedback`** | **拨弹盘单电机**（`CAN0 C610 0x204`） |
+| **`+140`** | **52 B** | **`GimbalFeedback[4]`** | **`gimbal_feedback[4]`** | 云台四颗达妙（注意偏移由原 `+113` 调整为 `+140`） |
+| **`+192`** | **4 B** | **`uint32_t`** | **`fw_version`** | `(dirty<<24)\|(major<<16)\|(minor<<8)\|patch` |
+| **`+196`** | **4 B** | **`uint32_t`** | **`git_hash`** | Git 8 位短 hash |
+| **`+200`** | **1 B** | **`uint8_t`** | **`flash_source`** | `0=Unknown, 1=Ota, 2=Manual` |
+| **`+201`** | **8 B** | **`uint64_t`** | **`ota_timestamp`** | 最近一次 OTA 上位机时间戳 |
+| `+209` | 47 B | `uint8_t[47]` | `padding` | 补齐到 256 B |
 
-单槽 `DjiMotorFeedback` 结构（9 B，与 `dji_feedback` 完全一致）：
+单槽 `DjiMotorFeedback`（9 B）：
 ```cpp
 #pragma pack(push, 1)
 struct DjiMotorFeedback {
     bool  status;   // +0 (1 B): true=在线（100 ms 内有反馈）
-    float omega;    // +1 (4 B): 角速度 rad/s（kGearRatio = 1.0f）
+    float omega;    // +1 (4 B): 角速度 rad/s（friction kGearRatio=1.0, feeder kGearRatio=36.0）
     float current;  // +5 (4 B): 实际电流 A
 };
 #pragma pack(pop)
@@ -33,32 +36,32 @@ struct DjiMotorFeedback {
 
 ## 二、RxPDO（`PdoOutputs`，上位机 → 下位机，256 B）
 
-在 `gimbal_command` 之后新增 `friction_command`：
-
 | 偏移 | 长度 | 类型 | 字段名 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `+0`..`+11` | 12 B | `CommandHeader` | `header` | **保持不变** |
-| `+12`..`+19` | 8 B | `ChassisCommand` | `chassis_command` | **保持不变**（`int16_t current[4]`） |
-| `+20`..`+39` | 20 B | `GimbalCommand` | `gimbal_command` | **保持不变** |
-| **`+40`** | **4 B** | **`FrictionCommand`** | **`friction_command`** | **新增**：`int16_t current[2]`（槽 0 ↔ `0x201`，槽 1 ↔ `0x202`，下位机转发至 `CAN3 0x200`） |
-| `+44` | 212 B | `uint8_t[212]` | `reserved` | 原 `216 B` 缩减为 `212 B` |
+| `+0` | 12 B | `CommandHeader` | `header` | 魔数 `0x31434D43` / `byte_length=256` / `compute_time_us` / `flags` / `node_cmd` |
+| `+12` | 8 B | `ChassisCommand` | `chassis_command` | 底盘四轮电流（`int16_t current[4]`，`CAN1 0x200`） |
+| **`+20`** | **4 B** | **`FrictionCommand`** | **`friction_command`** | **摩擦轮电流**（`int16_t current[2]`，`CAN3 0x200`） |
+| **`+24`** | **2 B** | **`FeederCommand`** | **`feeder_command`** | **拨弹盘电流**（`int16_t current`，`CAN0 0x200` 第 4 槽 `0x204`） |
+| **`+26`** | **20 B** | **`GimbalCommand`** | **`gimbal_command`** | 云台四槽力矩 + 命令（注意偏移由原 `+20` 调整为 `+26`） |
+| `+46` | 210 B | `uint8_t[210]` | `reserved` | 补齐到 256 B |
 
-`FrictionCommand` 结构（4 B，与 `ChassisCommand` 同风格）：
+新增命令结构：
 ```cpp
 #pragma pack(push, 1)
 struct FrictionCommand {
-    int16_t current[2]; // 槽 0–1 目标电流原始值，发送至 CAN3 0x200
+    int16_t current[2]; // 槽 0–1 ↔ CAN3 0x201–0x202
+};
+
+struct FeederCommand {
+    int16_t current;    // CAN0 0x200 第 4 槽 ↔ 0x204
 };
 #pragma pack(pop)
 ```
 
 ---
 
-## 三、上位机代码修改要点
+## 三、上位机同步要点
 
-1. **结构体与静态断言**：
-   - 在上位机 `PdoInputs` 末尾 `ota_timestamp` 后加入 `DjiMotorFeedback friction_feedback[2]`，把 `padding` 长度减 `18`。
-   - 在上位机 `PdoOutputs` 的 `gimbal_command` 后加入 `FrictionCommand friction_command`，把 `reserved` 长度减 `4`。
-   - 保留 `static_assert(sizeof(PdoInputs) == 256)` 与 `static_assert(sizeof(PdoOutputs) == 256)`。
-2. **控制使能**：
-   - 仅当 `header.flags == true` 且 EtherCAT 处于 `OP` 态时，下位机才会将 `friction_command.current` 发到 `CAN3`；否则或超时（`50 ms`）时下位机自动下发全 `0` 电流。
+1. 因全部 DJI 电机已集中排列，上位机需同步更新 `gimbal_feedback`（`+140`）、`fw_version`（`+192`）、`git_hash`（`+196`）、`flash_source`（`+200`）、`ota_timestamp`（`+201`）以及 `gimbal_command`（`+26`）的偏移。
+2. 保留 `static_assert(sizeof(PdoInputs) == 256)` 与 `static_assert(sizeof(PdoOutputs) == 256)`。
+3. 仅当 `header.flags == true` 且 EtherCAT 处于 `OP` 态时，下位机才将各电机指令发往 CAN；失能、超时（`50 ms`）或重启进 Bootloader 时自动清零。

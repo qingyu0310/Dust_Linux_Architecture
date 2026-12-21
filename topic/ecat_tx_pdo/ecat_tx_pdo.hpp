@@ -68,11 +68,19 @@ struct GimbalCommand
 };
 
 /**
- * @brief 摩擦轮电流命令（RxPDO 偏移 40，4 B）：槽 0–1 ↔ CAN3 0x201–0x202
+ * @brief 摩擦轮电流命令（RxPDO 偏移 20，4 B）：槽 0–1 ↔ CAN3 0x201–0x202
  */
 struct FrictionCommand
 {
     int16_t current[2];              // 槽 0–1 目标电流原始值，发送至 CAN3 0x200
+};
+
+/**
+ * @brief 拨弹盘电流命令（RxPDO 偏移 24，2 B）：CAN0 0x200 第 4 槽 ↔ 0x204
+ */
+struct FeederCommand
+{
+    int16_t current;                 // 拨弹盘目标电流原始值
 };
 
 /**
@@ -82,9 +90,10 @@ struct Message
 {
     CommandHeader   header;             // 偏移 0
     ChassisCommand  chassis_command;    // 偏移 12
-    GimbalCommand   gimbal_command;     // 偏移 20
-    FrictionCommand friction_command;   // 偏移 40
-    uint8_t         padding[kPdoBytes - sizeof(CommandHeader) - sizeof(ChassisCommand) - sizeof(GimbalCommand) - sizeof(FrictionCommand)];  // 补齐到 256 B
+    FrictionCommand friction_command;   // 偏移 20
+    FeederCommand   feeder_command;     // 偏移 24
+    GimbalCommand   gimbal_command;     // 偏移 26
+    uint8_t         padding[kPdoBytes - sizeof(CommandHeader) - sizeof(ChassisCommand) - sizeof(FrictionCommand) - sizeof(FeederCommand) - sizeof(GimbalCommand)];  // 补齐到 256 B
 
     std::chrono::steady_clock::time_point received_at {};  // 收到时刻（不属于线格式）
 };
@@ -96,6 +105,7 @@ static_assert(sizeof(CommandHeader) == 12, "CommandHeader must be 12 bytes");
 static_assert(sizeof(ChassisCommand) == 8, "ChassisCommand must be 8 bytes");
 static_assert(sizeof(GimbalCommand) == 20, "GimbalCommand must be 20 bytes");
 static_assert(sizeof(FrictionCommand) == 4, "FrictionCommand must be 4 bytes");
+static_assert(sizeof(FeederCommand) == 2, "FeederCommand must be 2 bytes");
 static_assert(offsetof(Message, received_at) == kPdoBytes, "RxPDO wire format must be 256 bytes");
 static_assert(std::is_trivially_copyable_v<CommandHeader>);
 static_assert(std::is_trivially_copyable_v<ChassisCommand>);

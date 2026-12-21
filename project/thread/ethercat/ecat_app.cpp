@@ -171,7 +171,7 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
 
     {
         friction::Feedback friction_feedback {};
-        friction_feedback.Fill(inputs.remote, inputs.friction_feedback);
+        friction_feedback.Fill(inputs.remote, inputs.friction_feedback, inputs.feeder_feedback);
         friction::pub_.Publish(friction_feedback);
     }
 
@@ -224,6 +224,7 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
                  static_cast<unsigned>(motor[2].status), static_cast<unsigned>(motor[3].status));
 
     const auto& friction_motor = inputs.friction_feedback;
+    const auto& feeder_motor   = inputs.feeder_feedback;
 
     DUST_LOG_DBG("ecat_gimbal",
                  "st=%u/%u/%u/%u pos=%.3f/%.3f/%.3f/%.3f omega=%.2f/%.2f/%.2f/%.2f torque=%.2f/%.2f/%.2f/%.2f",
@@ -237,10 +238,13 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
                  static_cast<double>(gimbal_motor[2].torque), static_cast<double>(gimbal_motor[3].torque));
 
     DUST_LOG_DBG("ecat_friction",
-                 "st=%u/%u omega=%.2f/%.2f current=%.2f/%.2f",
+                 "st=%u/%u/%u omega=%.2f/%.2f/%.2f current=%.2f/%.2f/%.2f",
                  static_cast<unsigned>(friction_motor[0].status), static_cast<unsigned>(friction_motor[1].status),
+                 static_cast<unsigned>(feeder_motor.status),
                  static_cast<double>(friction_motor[0].omega), static_cast<double>(friction_motor[1].omega),
-                 static_cast<double>(friction_motor[0].current), static_cast<double>(friction_motor[1].current));
+                 static_cast<double>(feeder_motor.omega),
+                 static_cast<double>(friction_motor[0].current), static_cast<double>(friction_motor[1].current),
+                 static_cast<double>(feeder_motor.current));
 }
 
 } // namespace thread::ethercat::app

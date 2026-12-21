@@ -2,8 +2,8 @@
  * @file pdo_layout.hpp
  * @author qingyu
  * @brief 上位机 PDO 协议整帧布局 —— RxPDO / TxPDO 各 256 B packed 组装
- * @version 2.1
- * @date 2026-12-10
+ * @version 2.2
+ * @date 2026-12-22
  *
  * @copyright Copyright (c) 2026
  *
@@ -33,6 +33,7 @@ using topic::ecat_rx_pdo::ImuFeedback;
 using topic::ecat_rx_pdo::RemoteFeedback;
 using topic::ecat_tx_pdo::ChassisCommand;
 using topic::ecat_tx_pdo::CommandHeader;
+using topic::ecat_tx_pdo::FeederCommand;
 using topic::ecat_tx_pdo::FrictionCommand;
 using topic::ecat_tx_pdo::GimbalCommand;
 using topic::ecat_tx_pdo::kPdoBytes;
@@ -72,39 +73,40 @@ static constexpr uint16_t kMotorFeedbackOffset  = kImuOffset + sizeof(ImuFeedbac
 
 static constexpr uint16_t kMotorCommandOffset   = sizeof(CommandHeader);
 
-// 全机 DJI 电机总数；当前只有底盘四个轮电机
-static constexpr uint8_t  kDjiMotorCount 	    = topic::chassis::kMotorSlots;
+// 全机 DJI 电机槽数：底盘四轮 + 摩擦轮两路 + 拨弹盘一路
+static constexpr uint8_t  kDjiMotorCount        = topic::chassis::kMotorSlots;
+static constexpr uint8_t  kFrictionCount        = topic::friction::kMotorSlots;
+static constexpr uint8_t  kGimbalCount          = topic::gimbal::kMotorSlots;
 
-// 达妙电机槽数：大 yaw / 小 yaw / 上 pitch / 下 pitch
-static constexpr uint8_t  kGimbalCount 	 	    = topic::gimbal::kMotorSlots;
+static constexpr uint16_t kFrictionFeedbackOffset = kMotorFeedbackOffset + sizeof(DjiMotorFeedback) * kDjiMotorCount;
+static constexpr uint16_t kFeederFeedbackOffset   = kFrictionFeedbackOffset + sizeof(DjiMotorFeedback) * kFrictionCount;
+static constexpr uint16_t kGimbalFeedbackOffset   = kFeederFeedbackOffset + sizeof(DjiMotorFeedback);
 
-// 摩擦轮槽数：CAN3 0x201 / 0x202
-static constexpr uint8_t  kFrictionCount        = 2;
+static constexpr uint16_t kFrictionCommandOffset  = kMotorCommandOffset + sizeof(ChassisCommand);
+static constexpr uint16_t kFeederCommandOffset    = kFrictionCommandOffset + sizeof(FrictionCommand);
+static constexpr uint16_t kGimbalCommandOffset    = kFeederCommandOffset + sizeof(FeederCommand);
 
-static constexpr uint16_t kGimbalFeedbackOffset  = kMotorFeedbackOffset + sizeof(DjiMotorFeedback) * kDjiMotorCount;
-static constexpr uint16_t kGimbalCommandOffset   = kMotorCommandOffset  + sizeof(ChassisCommand);
-static constexpr uint16_t kFrictionCommandOffset = kGimbalCommandOffset + sizeof(GimbalCommand);
-
-// 保留区长度：由总长与已用块推导，不写死（+165 fw_version +169 git_hash +173 flash_source +174 ota_timestamp 共 17 B，+182 friction_feedback[2] 共 18 B）
-static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - 17 - sizeof(DjiMotorFeedback) * kFrictionCount;
-static constexpr uint16_t kOutputsReservedBytes = kPdoBytes - kFrictionCommandOffset - sizeof(FrictionCommand);
+// 保留区长度：由总长与已用块推导（+192 fw_version +196 git_hash +200 flash_source +201 ota_timestamp 共 17 B）
+static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - 17;
+static constexpr uint16_t kOutputsReservedBytes = kPdoBytes - kGimbalCommandOffset - sizeof(GimbalCommand);
 
 /**
  * @brief TxPDO：从站 → 主站，256 B
  */
 struct PdoInputs
 {
-    FeedbackHeader    header;                          // 偏移 0
-    RemoteFeedback    remote;                          // 偏移 kRemoteOffset
-    ImuFeedback       imu;                             // 偏移 kImuOffset
-    DjiMotorFeedback  motor_feedback[kDjiMotorCount];  // 偏移 kMotorFeedbackOffset，槽 0–3 对应 CAN ID 0x201–0x204
-    GimbalFeedback    gimbal_feedback[kGimbalCount];   // 偏移 kGimbalFeedbackOffset
-    uint32_t          fw_version;                      // 偏移 +165：(dirty<<24)|(major<<16)|(minor<<8)|patch
-    uint32_t          git_hash;                        // 偏移 +169：Git 8 位短 hash
-    FlashSource       flash_source;                    // 偏移 +173：固件来源（0=Unknown, 1=Ota, 2=Manual）
-    uint64_t          ota_timestamp;                   // 偏移 +174：最近一次成功 OTA 的上位机时间戳（Unix 秒）
-    DjiMotorFeedback  friction_feedback[kFrictionCount]; // 偏移 +182：槽 0–1 对应 CAN3 0x201–0x202
-    uint8_t           padding[kInputsPaddingBytes];    // 补齐到 256 B
+    FeedbackHeader    header;                            // 偏移 +0
+    RemoteFeedback    remote;                            // 偏移 +16
+    ImuFeedback       imu;                               // 偏移 +45
+    DjiMotorFeedback  motor_feedback[kDjiMotorCount];    // 偏移 +77，槽 0–3 对应 CAN1 0x201–0x204
+    DjiMotorFeedback  friction_feedback[kFrictionCount]; // 偏移 +113，槽 0–1 对应 CAN3 0x201–0x202
+    DjiMotorFeedback  feeder_feedback;                   // 偏移 +131，CAN0 C610 0x204
+    GimbalFeedback    gimbal_feedback[kGimbalCount];     // 偏移 +140
+    uint32_t          fw_version;                        // 偏移 +192：(dirty<<24)|(major<<16)|(minor<<8)|patch
+    uint32_t          git_hash;                          // 偏移 +196：Git 8 位短 hash
+    FlashSource       flash_source;                      // 偏移 +200：固件来源（0=Unknown, 1=Ota, 2=Manual）
+    uint64_t          ota_timestamp;                     // 偏移 +201：最近一次成功 OTA 的上位机时间戳（Unix 秒）
+    uint8_t           padding[kInputsPaddingBytes];      // 偏移 +209，补齐到 256 B
 
     /**
      * @brief 校验本帧 magic
@@ -121,17 +123,18 @@ struct PdoInputs
  */
 struct PdoOutputs
 {
-    CommandHeader     header;                          // 偏移 0
-    ChassisCommand    chassis_command;                 // 偏移 kMotorCommandOffset
-    GimbalCommand     gimbal_command;                  // 偏移 kGimbalCommandOffset
-    FrictionCommand   friction_command;                // 偏移 kFrictionCommandOffset（+40）
-    uint8_t           reserved[kOutputsReservedBytes]; // 补齐到 256 B
+    CommandHeader     header;                          // 偏移 +0
+    ChassisCommand    chassis_command;                 // 偏移 +12
+    FrictionCommand   friction_command;                // 偏移 +20
+    FeederCommand     feeder_command;                  // 偏移 +24
+    GimbalCommand     gimbal_command;                  // 偏移 +26
+    uint8_t           reserved[kOutputsReservedBytes]; // 偏移 +46，补齐到 256 B
 
     /**
-     * @brief 组一帧 RxPDO：命令头 + 底盘电流命令 + 云台力矩命令 + 摩擦轮电流命令，预留区保持全零
+     * @brief 组一帧 RxPDO：命令头 + 底盘 + 发射机构（摩擦轮+拨弹盘）+ 云台力矩命令，预留区保持全零
      * @param command  底盘命令（四路 C620 原始值）
      * @param gimbal   云台命令（四槽力矩 + 命令状态）
-     * @param friction 摩擦轮命令（两路电流原始值）
+     * @param friction 发射机构命令（摩擦轮两路 + 拨弹盘一路）
      */
     void Fill(const topic::chassis::Command& command, const topic::gimbal::Command& gimbal, const topic::friction::Command& friction = {})
     {
@@ -139,14 +142,14 @@ struct PdoOutputs
 
         header.Fill();
         std::memcpy(chassis_command.current, command.current, sizeof(chassis_command.current));
+        std::memcpy(friction_command.current, friction.current, sizeof(friction_command.current));
+        feeder_command.current = friction.feeder_current;
 
         for (uint8_t i = 0; i < kGimbalCount; ++i)
         {
             gimbal_command.torque[i] = gimbal.torque[i];
             gimbal_command.cmd[i]    = static_cast<uint8_t>(gimbal.cmd[i]);
         }
-
-        std::memcpy(friction_command.current, friction.current, sizeof(friction_command.current));
 
         const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin).count();
         header.compute_time_us = static_cast<uint32_t>(elapsed);
@@ -165,15 +168,17 @@ static_assert(sizeof(PdoOutputs)        == kPdoBytes, "RxPDO must be 256 bytes")
 static_assert(offsetof(PdoInputs, remote) == kRemoteOffset, "RemoteFeedback must start at kRemoteOffset");
 static_assert(offsetof(PdoInputs, imu)    == kImuOffset, "ImuFeedback must start at kImuOffset");
 static_assert(offsetof(PdoInputs, motor_feedback) == kMotorFeedbackOffset, "DjiMotorFeedback must start at kMotorFeedbackOffset");
-static_assert(offsetof(PdoInputs, gimbal_feedback) == kGimbalFeedbackOffset, "GimbalFeedback must start at kGimbalFeedbackOffset");
-static_assert(offsetof(PdoInputs, fw_version) == 165, "fw_version must be at offset 165");
-static_assert(offsetof(PdoInputs, git_hash) == 169, "git_hash must be at offset 169");
-static_assert(offsetof(PdoInputs, flash_source) == 173, "flash_source must be at offset 173");
-static_assert(offsetof(PdoInputs, ota_timestamp) == 174, "ota_timestamp must be at offset 174");
-static_assert(offsetof(PdoInputs, friction_feedback) == 182, "friction_feedback must be at offset 182");
+static_assert(offsetof(PdoInputs, friction_feedback) == 113, "friction_feedback must be at offset 113");
+static_assert(offsetof(PdoInputs, feeder_feedback) == 131, "feeder_feedback must be at offset 131");
+static_assert(offsetof(PdoInputs, gimbal_feedback) == 140, "GimbalFeedback must start at offset 140");
+static_assert(offsetof(PdoInputs, fw_version) == 192, "fw_version must be at offset 192");
+static_assert(offsetof(PdoInputs, git_hash) == 196, "git_hash must be at offset 196");
+static_assert(offsetof(PdoInputs, flash_source) == 200, "flash_source must be at offset 200");
+static_assert(offsetof(PdoInputs, ota_timestamp) == 201, "ota_timestamp must be at offset 201");
 static_assert(offsetof(PdoOutputs, chassis_command)  == kMotorCommandOffset, "chassis command must start at kMotorCommandOffset");
-static_assert(offsetof(PdoOutputs, gimbal_command) == kGimbalCommandOffset, "GimbalCommand must start at kGimbalCommandOffset");
-static_assert(offsetof(PdoOutputs, friction_command) == kFrictionCommandOffset, "FrictionCommand must start at kFrictionCommandOffset");
+static_assert(offsetof(PdoOutputs, friction_command) == 20, "FrictionCommand must be at offset 20");
+static_assert(offsetof(PdoOutputs, feeder_command) == 24, "FeederCommand must be at offset 24");
+static_assert(offsetof(PdoOutputs, gimbal_command) == 26, "GimbalCommand must be at offset 26");
 
 namespace app
 {

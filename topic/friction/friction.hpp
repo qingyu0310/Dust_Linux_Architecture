@@ -27,28 +27,31 @@ constexpr auto    kCommandTimeout = std::chrono::milliseconds(100);   // 命令�
 #pragma pack(push, 1)
 
 /**
- * @brief 摩擦轮下行报文：两路目标电流原始值（4 B）
+ * @brief 发射机构下行报文：两路摩擦轮电流 + 一路拨弹盘电流（6 B）
  */
 struct Command
 {
     int16_t current[kMotorSlots] {};
+    int16_t feeder_current {};
 };
 
 /**
- * @brief 摩擦轮上行报文：遥控反馈 + 2 槽 DJI 电机反馈
+ * @brief 发射机构上行报文：遥控反馈 + 2 槽摩擦轮 + 1 槽拨弹盘 DJI 电机反馈
  */
 struct Feedback
 {
     RemoteFeedback   remote {};
     DjiMotorFeedback motor[kMotorSlots] {};
+    DjiMotorFeedback feeder {};
 
     /**
-     * @brief 从 TxPDO 填充遥控与两路摩擦轮反馈
+     * @brief 从 TxPDO 填充遥控、两路摩擦轮与拨弹盘反馈
      */
-    void Fill(const RemoteFeedback& r, const DjiMotorFeedback (&m)[kMotorSlots])
+    void Fill(const RemoteFeedback& r, const DjiMotorFeedback (&m)[kMotorSlots], const DjiMotorFeedback& f)
     {
         remote = r;
         std::memcpy(motor, m, sizeof(motor));
+        feeder = f;
     }
 };
 
