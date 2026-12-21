@@ -36,6 +36,7 @@ using topic::ecat_tx_pdo::GimbalCommand;
 using topic::ecat_tx_pdo::kPdoBytes;
 using topic::boot_state::NodeMode;
 using topic::boot_state::BootState;
+using topic::boot_state::FlashSource;
 
 constexpr uint32_t kFeedbackMagic = 0x31424450;  // "PDB1"，小端读为 50 44 42 31
 
@@ -78,8 +79,8 @@ static constexpr uint8_t  kGimbalCount 	 	    = topic::gimbal::kMotorSlots;
 static constexpr uint16_t kGimbalFeedbackOffset = kMotorFeedbackOffset + sizeof(DjiMotorFeedback) * kDjiMotorCount;
 static constexpr uint16_t kGimbalCommandOffset  = kMotorCommandOffset  + sizeof(ChassisCommand);
 
-// 保留区长度：由总长与已用块推导，不写死（+165 fw_version +169 git_hash 共 8 B）
-static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - sizeof(uint32_t) * 2;
+// 保留区长度：由总长与已用块推导，不写死（+165 fw_version +169 git_hash +173 flash_source +174 ota_timestamp 共 17 B）
+static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - 17;
 static constexpr uint16_t kOutputsReservedBytes = kPdoBytes - kGimbalCommandOffset  - sizeof(GimbalCommand);
 
 /**
@@ -94,6 +95,8 @@ struct PdoInputs
     GimbalFeedback    gimbal_feedback[kGimbalCount];   // 偏移 kGimbalFeedbackOffset
     uint32_t          fw_version;                      // 偏移 +165：(dirty<<24)|(major<<16)|(minor<<8)|patch
     uint32_t          git_hash;                        // 偏移 +169：Git 8 位短 hash
+    FlashSource       flash_source;                    // 偏移 +173：固件来源（0=Unknown, 1=Ota, 2=Manual）
+    uint64_t          ota_timestamp;                   // 偏移 +174：最近一次成功 OTA 的上位机时间戳（Unix 秒）
     uint8_t           padding[kInputsPaddingBytes];    // 补齐到 256 B
 
     /**
@@ -154,6 +157,8 @@ static_assert(offsetof(PdoInputs, motor_feedback) == kMotorFeedbackOffset, "DjiM
 static_assert(offsetof(PdoInputs, gimbal_feedback) == kGimbalFeedbackOffset, "GimbalFeedback must start at kGimbalFeedbackOffset");
 static_assert(offsetof(PdoInputs, fw_version) == 165, "fw_version must be at offset 165");
 static_assert(offsetof(PdoInputs, git_hash) == 169, "git_hash must be at offset 169");
+static_assert(offsetof(PdoInputs, flash_source) == 173, "flash_source must be at offset 173");
+static_assert(offsetof(PdoInputs, ota_timestamp) == 174, "ota_timestamp must be at offset 174");
 static_assert(offsetof(PdoOutputs, chassis_command)  == kMotorCommandOffset, "chassis command must start at kMotorCommandOffset");
 static_assert(offsetof(PdoOutputs, gimbal_command) == kGimbalCommandOffset, "GimbalCommand must start at kGimbalCommandOffset");
 
@@ -170,7 +175,10 @@ void Reset();                                                            // 重�
 void BuildTx(RawPdo& out);                                               // 组 Bootloader RxPDO
 void HandleRx(const RawPdo& in);                                         // 处理 Bootloader TxPDO
 bool NeedOtaUpdate();                                                    // Bootloader 阶段是否有待烧录固件
-bool NeedOtaUpdateForApp(uint32_t mcu_fw_version, uint32_t mcu_git_hash); // APP 阶段结合下位机上报版本判断是否需要烧录
+bool NeedOtaUpdateForApp(uint32_t mcu_fw_version,
+                         uint32_t mcu_git_hash,
+                         FlashSource flash_source,
+                         uint64_t mcu_ota_timestamp);                    // APP 阶段结合固件来源/时间戳/版本判断是否需要烧录
 void RequestOta();                                                       // APP 阶段标记已触发切回 Bootloader 进行烧录
 bool IsTrialPending();                                                   // 是否处于新固件试运行待确认期
 void ConfirmTrial(uint32_t mcu_fw_version, uint32_t mcu_git_hash);       // APP 确认可用，持久化已烧录记录

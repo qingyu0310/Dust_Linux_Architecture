@@ -60,6 +60,18 @@ enum class BootError : uint8_t
     CrcMismatch    = 5,
     InvalidState   = 6,
     RevertFailed   = 7,
+    Blacklisted    = 8,
+    NoBackupSlot   = 9,
+};
+
+/**
+ * @brief 当前 slot0 固件来源（TxPDO 偏移 +29 / APP +173）
+ */
+enum class FlashSource : uint8_t
+{
+    Unknown = 0,
+    Ota     = 1,
+    Manual  = 2,
 };
 
 /**
@@ -104,8 +116,11 @@ struct BootPdoInputs
     uint32_t  rx_bytes;       // +16: 接收区当前已写入字节数
     uint32_t  target_size;    // +20: 目标固件总字节数
     uint32_t  target_crc32;   // +24: 目标固件整包 IEEE CRC32
-    uint8_t   interrupted;    // +28: bit0=接收被打断，bit1=交换被打断，bit2=试运行卡死已回退
-    uint8_t   reserved[227];  // +29: 保留（0）
+    uint8_t     interrupted;    // +28: bit0=接收被打断，bit1=写入被打断，bit2=试运行卡死已回退，bit3=调试固件看门狗卡死
+    FlashSource flash_source;   // +29: 当前 slot0 固件来源
+    uint8_t     reserved0[2];   // +30: 对齐保留
+    uint64_t    ota_timestamp;  // +32: 最近一次成功 OTA 的上位机时间戳（Unix 秒）
+    uint8_t     reserved[216];  // +40: 保留（0）
 };
 
 /**
@@ -122,7 +137,7 @@ struct BootPdoOutputs
     uint32_t target_size;                  // +16: StartUpdate 目标固件总字节数（最大 320 KiB）
     uint32_t target_crc32;                 // +20: StartUpdate 目标固件整包 IEEE CRC32
     uint8_t  payload[kBootChunkMaxBytes];  // +24: 固件二进制分片
-    uint8_t  reserved1[8];                 // +248: 填 0
+    uint64_t ota_timestamp;                // +248: StartUpdate 上位机传入的烧录时间戳（Unix 秒）
 };
 
 #pragma pack(pop)

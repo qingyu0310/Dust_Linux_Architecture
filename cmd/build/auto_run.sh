@@ -82,24 +82,28 @@ sync_firmware() {
 
     local parsed=""
     if ! parsed="$(python3 -c '
-import json, sys
+import datetime, json, sys
 data = json.load(sys.stdin)
 rel_id = str(data.get("id", ""))
 tag = str(data.get("tag_name", ""))
 updated = str(data.get("updated_at", ""))
+pub = str(data.get("published_at") or updated or "")
+rel_ts = 0
+if pub:
+    rel_ts = int(datetime.datetime.fromisoformat(pub.replace("Z", "+00:00")).timestamp())
 url = ""
 for a in data.get("assets", []):
     if a.get("name") == "zephyr.bin":
         url = a.get("browser_download_url", "")
         break
-print(f"{rel_id}\t{tag}\t{updated}\t{url}")
+print(f"{rel_id}\t{tag}\t{updated}\t{rel_ts}\t{url}")
 ' <<< "${json}" 2>/dev/null)"; then
         echo "[auto] 警告: 解析下位机 Release 元数据失败，保留本地固件" >&2
         return 0
     fi
 
-    local rel_id tag updated dl_url
-    IFS=$'\t' read -r rel_id tag updated dl_url <<< "${parsed}"
+    local rel_id tag updated rel_ts dl_url
+    IFS=$'\t' read -r rel_id tag updated rel_ts dl_url <<< "${parsed}"
     if [[ -z "${dl_url}" ]]; then
         echo "[auto] 警告: 最新 Release (${tag:-unknown}) 未附带 zephyr.bin，跳过下载" >&2
         return 0
@@ -109,7 +113,7 @@ print(f"{rel_id}\t{tag}\t{updated}\t{url}")
     if [[ -f "${FW_META}" ]]; then
         cur_key="$(head -n 1 "${FW_META}" 2>/dev/null || true)"
     fi
-    local new_key="${rel_id}|${tag}|${updated}"
+    local new_key="${rel_id}|${tag}|${updated}|${rel_ts}"
     if [[ "${cur_key}" == "${new_key}" && -s "${FW_BIN}" ]]; then
         echo "[auto] 下位机固件已是最新 Release (${tag})"
         return 0
