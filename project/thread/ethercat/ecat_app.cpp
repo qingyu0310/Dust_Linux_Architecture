@@ -224,7 +224,7 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
                  static_cast<unsigned>(motor[2].status), static_cast<unsigned>(motor[3].status));
 
     const auto& friction_motor = inputs.friction_feedback;
-    const auto& feeder_motor   = inputs.feeder_feedback;
+    const auto& feeder_motor      = inputs.feeder_feedback;
 
     DUST_LOG_DBG("ecat_gimbal",
                  "st=%u/%u/%u/%u pos=%.3f/%.3f/%.3f/%.3f omega=%.2f/%.2f/%.2f/%.2f torque=%.2f/%.2f/%.2f/%.2f",

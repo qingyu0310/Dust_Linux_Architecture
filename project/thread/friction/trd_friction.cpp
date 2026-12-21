@@ -34,33 +34,36 @@ constexpr float kFeederCurMaxA    = 8.0f;               // 拨弹盘总电流限
 constexpr float kFeederIntMaxA    = 3.0f;               // 拨弹盘积分项限幅 A
 constexpr float kLoopWn           = 40.0f;              // 摩擦轮闭环自然频率 rad/s
 constexpr float kLoopZeta         = 1.0f;               // 临界阻尼，避免转速过冲
-constexpr float kFeederReadyMin   = 50.0f;              // 摩擦轮允许拨弹的最低目标转速 rad/s
+constexpr float kFeederJEqKt      = 0.002983f;          // 拨弹盘 J/Kt (A·s²/rad)
+constexpr float kFeederFricCKt    = 0.080312f;          // 拨弹盘 c/Kt (A)
+constexpr float kFeederWn         = 30.0f;              // 拨弹盘闭环自然频率 rad/s
 
 // 2026-12-22 实机辨识参数（槽 0 / 槽 1）
-constexpr float kWheelDir[kMotorSlots]  = { 1.0f, -1.0f };            // 对向安装方向（正转出弹）
-constexpr float kJEqKt[kMotorSlots]     = { 0.002317f, 0.002075f };   // J/Kt (A·s²/rad)
-constexpr float kFricBKt[kMotorSlots]   = { 0.000363f, 0.000104f };   // b/Kt (A·s/rad)
-constexpr float kFricCKt[kMotorSlots]   = { 0.008624f, 0.199065f };   // c/Kt (A)
+constexpr float kWheelDir[kMotorSlots]  = { 1.0f, -1.0f };            	// 对向安装方向（正转出弹）
+constexpr float kJEqKt[kMotorSlots]     = { 0.002317f, 0.002075f };   	// J/Kt (A·s²/rad)
+constexpr float kFeederReadyMin   		= 50.0f;              			// 摩擦轮允许拨弹的最低目标转速 rad/s
+constexpr float kFricBKt[kMotorSlots]   = { 0.000363f, 0.000104f };   	// b/Kt (A·s/rad)
+constexpr float kFricCKt[kMotorSlots]   = { 0.008624f, 0.199065f };   	// c/Kt (A)
 
-static init::Thread         thread_ {};
-static Subscriber<Feedback> feedback_sub_ {pub_};
-static alg::pid::Pid        pid_[kMotorSlots] {};
-static alg::pid::Pid        feeder_pid_ {};
+static init::Thread         thread_ {};              					// 发射机构 1 kHz 周期线程
+static Subscriber<Feedback> feedback_sub_ {pub_};    			// 反馈订阅者（遥控 + 摩擦轮 + 拨弹盘）
+static alg::pid::Pid        pid_[kMotorSlots] {};    					// 两路摩擦轮速度环 PI
+static alg::pid::Pid        feeder_pid_ {};          					// 拨弹盘速度环 PI
 
-static std::mutex           var_mutex_;
-static float                shell_target_        = 0.0f;
-static float                shell_feeder_target_ = 0.0f;
-static int16_t              shell_cur0_          = 0;
-static int16_t              shell_cur1_          = 0;
-static int16_t              shell_feeder_cur_    = 0;
+static std::mutex           var_mutex_;              					// 保护以下 shell 调试变量
+static float                shell_target_        = 0.0f;   				// 摩擦轮目标轮速（shell 镜像，rad/s）
+static float                shell_feeder_target_ = 0.0f;   				// 拨弹盘目标转速（shell 镜像，rad/s）
+static int16_t              shell_cur0_          = 0;      				// 摩擦轮槽 0 开环电流（shell 镜像，raw）
+static int16_t              shell_cur1_          = 0;      				// 摩擦轮槽 1 开环电流（shell 镜像，raw）
+static int16_t              shell_feeder_cur_    = 0;      				// 拨弹盘开环电流（shell 镜像，raw）
 
-static std::atomic<float>   target_omega_  {0.0f};   // 摩擦轮目标轮速 rad/s（0=停转零电流）
-static std::atomic<float>   feeder_target_ {0.0f};   // 拨弹盘目标转速 rad/s（减速后输出轴）
-static std::atomic<int16_t> cur_ov_[kMotorSlots] {}; // 摩擦轮开环电流覆盖 raw
-static std::atomic<int16_t> feeder_cur_ov_ {0};      // 拨弹盘开环电流覆盖 raw
+static std::atomic<float>   target_omega_  {0.0f};   					// 摩擦轮目标轮速 rad/s（0=停转零电流）
+static std::atomic<float>   feeder_target_ {0.0f};   					// 拨弹盘目标转速 rad/s（减速后输出轴）
+static std::atomic<int16_t> cur_ov_[kMotorSlots] {}; 					 // 摩擦轮开环电流覆盖 raw
+static std::atomic<int16_t> feeder_cur_ov_ {0};     		 			// 拨弹盘开环电流覆盖 raw
 
-static bool                                   have_last_tick_ = false;
-static std::chrono::steady_clock::time_point  last_tick_ {};
+static bool have_last_tick_ = false;   									// 是否已有上一拍时间戳
+static std::chrono::steady_clock::time_point last_tick_ {};             // 上一拍执行时刻
 
 /**
  * @brief 周期任务：1 kHz 发射机构控制（摩擦轮速度环 + 拨弹盘互锁速度环）
@@ -118,9 +121,7 @@ static init::Thread::TaskResult Task(void* context)
     else
     {
         const float f_tgt = feeder_target_.load(std::memory_order_relaxed);
-        const bool friction_ready = (tgt_base >= kFeederReadyMin)
-                                 && (std::fabs(feedback.motor[0].omega) >= 0.5f * tgt_base)
-                                 && (std::fabs(feedback.motor[1].omega) >= 0.5f * tgt_base);
+        const bool  friction_ready = (tgt_base >= kFeederReadyMin) && (std::fabs(feedback.motor[0].omega) >= 0.5f * tgt_base) && (std::fabs(feedback.motor[1].omega) >= 0.5f * tgt_base);
 
         if (!friction_ready || std::fabs(f_tgt) < 0.05f)
         {
@@ -129,7 +130,8 @@ static init::Thread::TaskResult Task(void* context)
         }
         else
         {
-            const float cur = std::clamp(feeder_pid_.Calc(f_tgt, feedback.feeder.omega, dt), -kFeederCurMaxA, kFeederCurMaxA);
+            const float ff  = kFeederFricCKt * std::tanh(f_tgt / 1.0f);
+            const float cur = std::clamp(feeder_pid_.Calc(f_tgt, feedback.feeder.omega, dt) + ff, -kFeederCurMaxA, kFeederCurMaxA);
             cmd.feeder_current = static_cast<int16_t>(std::lround(cur * kFeederAmpToRaw));
         }
     }
@@ -139,26 +141,41 @@ static init::Thread::TaskResult Task(void* context)
     return init::Thread::TaskResult::Continue;
 }
 
+/**
+ * @brief shell 设置摩擦轮目标轮速（rad/s）
+ */
 static void SetTarget(const debug::VarEntry&, double value, void*)
 {
     target_omega_.store(static_cast<float>(std::clamp(value, 0.0, 900.0)), std::memory_order_relaxed);
 }
 
+/**
+ * @brief shell 设置拨弹盘目标转速（输出轴 rad/s）
+ */
 static void SetFeederTarget(const debug::VarEntry&, double value, void*)
 {
     feeder_target_.store(static_cast<float>(std::clamp(value, -30.0, 30.0)), std::memory_order_relaxed);
 }
 
+/**
+ * @brief shell 设置摩擦轮槽 0 开环电流（raw，非 0 时覆盖闭环）
+ */
 static void SetCur0(const debug::VarEntry&, double value, void*)
 {
     cur_ov_[0].store(static_cast<int16_t>(std::clamp(value, -6000.0, 6000.0)), std::memory_order_relaxed);
 }
 
+/**
+ * @brief shell 设置摩擦轮槽 1 开环电流（raw，非 0 时覆盖闭环）
+ */
 static void SetCur1(const debug::VarEntry&, double value, void*)
 {
     cur_ov_[1].store(static_cast<int16_t>(std::clamp(value, -6000.0, 6000.0)), std::memory_order_relaxed);
 }
 
+/**
+ * @brief shell 设置拨弹盘开环电流（raw，非 0 时覆盖闭环）
+ */
 static void SetFeederCur(const debug::VarEntry&, double value, void*)
 {
     feeder_cur_ov_.store(static_cast<int16_t>(std::clamp(value, -6000.0, 6000.0)), std::memory_order_relaxed);
@@ -185,17 +202,23 @@ bool thread_init()
     }
 
     alg::pid::Pid::Config f_cfg {};
-    f_cfg.kp      = 1.2f;
-    f_cfg.ki      = 6.0f;
+    f_cfg.kp      = 2.0f * kLoopZeta * kFeederWn * kFeederJEqKt;
+    f_cfg.ki      = kFeederJEqKt * kFeederWn * kFeederWn;
     f_cfg.kd      = 0.0f;
     f_cfg.iOutMax = kFeederIntMaxA;
     f_cfg.outMax  = kFeederCurMaxA;
     f_cfg.dt      = 0.001f;
     feeder_pid_.Init(f_cfg);
 
+    DUST_LOG_INF("feeder PI: kp=%.4f ki=%.4f", static_cast<double>(f_cfg.kp), static_cast<double>(f_cfg.ki));
+
     return true;
 }
 
+/**
+ * @brief 启动 1 ms 发射机构周期线程
+ * @return true=启动成功
+ */
 bool thread_start()
 {
     thread_.Start(Task, DUST_MSEC(1), nullptr, "friction", ThreadFaultConfig{nullptr, nullptr, ThreadFaultPolicy::Isolate, false});
@@ -203,11 +226,17 @@ bool thread_start()
     return true;
 }
 
+/**
+ * @brief 通知发射机构周期线程停止
+ */
 void thread_stop()
 {
     thread_.RequestStop();
 }
 
+/**
+ * @brief 等待发射机构周期线程退出
+ */
 void thread_join()
 {
     thread_.Join();
@@ -215,6 +244,7 @@ void thread_join()
 
 REGISTER_INIT(thread_init, LateInit, Low, "friction_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "friction_start");
+
 REGISTER_SHELL_VAR_NOTIFY("friction_target", shell_target_,        var_mutex_, SetTarget,       nullptr);
 REGISTER_SHELL_VAR_NOTIFY("feeder_target",   shell_feeder_target_, var_mutex_, SetFeederTarget, nullptr);
 REGISTER_SHELL_VAR_NOTIFY("friction_cur0",   shell_cur0_,          var_mutex_, SetCur0,         nullptr);
