@@ -52,16 +52,16 @@ void GimbalManager::SetShellCmd(uint8_t cmd)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
 
+    if (cmd == Cmd::LiftUp || cmd == Cmd::LiftDown)
+    {
+        lift_.cmd        = (cmd == Cmd::LiftUp) ? 1 : 0;
+        target_.down     = (lift_.cmd != 0) ? (45.0f * kDegToRad) : 0.0f;
+        lift_.hold_valid = false;
+        shell_cmd_       = Cmd::Normal;
+        return;
+    }
+
     shell_cmd_ = cmd;
-}
-
-void GimbalManager::SetLift(uint8_t lift)
-{
-    std::lock_guard<std::mutex> lock(control_mutex_);
-
-    lift_.cmd        = (lift != 0) ? 1 : 0;
-    target_.down     = (lift_.cmd != 0) ? (45.0f * kDegToRad) : 0.0f;
-    lift_.hold_valid = false;
 }
 
 /**
@@ -170,7 +170,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     const float dither_small_yaw = dithers.small_yaw;
     const float dither_down      = dithers.down;
 
-    if (shell_cmd == 1)
+    if (shell_cmd == Cmd::Disable)
     {
         over_torque_latch_ = false;
         ResetAll();
@@ -264,7 +264,32 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     float world_target = 0.0f;
 
     bool skip_down_step = false;
-    if (shell_cmd == 2)
+    if (shell_cmd == Cmd::BigYawZero)
+    {
+        const float old_zero = big_yaw_.ZeroOffset();
+        const float new_zero = big_yaw_.ToJoint(motor::Feedback{ motor::State::Enabled, big_raw.position, 0.0f, 0.0f }).position + old_zero;
+        big_yaw_.SetZeroOffset(new_zero);
+        big_yaw_.Reset();
+        yaw_coop_.Init(0.0f, world_yaw);
+        {
+            std::lock_guard<std::mutex> lock(control_mutex_);
+            target_.big_yaw = 0.0f;
+            if (shell_cmd_ == Cmd::BigYawZero)
+            {
+                shell_cmd_ = Cmd::Normal;
+            }
+        }
+        DUST_LOG_INF("big_yaw zero set: raw=%.2f deg -> new zero_offset=%.2f deg (old=%.2f deg)",
+                     static_cast<double>(big_raw.position * kRadToDeg),
+                     static_cast<double>(new_zero * kRadToDeg),
+                     static_cast<double>(old_zero * kRadToDeg));
+
+        const motor::Joint big_zeroed = big_yaw_.ToJoint(big_raw);
+        yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_zeroed.position, small_joint.position, down_joint.position, dt, big_target, small_target, world_target, lift_cmd == 0);
+        out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ world_yaw, world_target, world_omega, dither_small_yaw }, dt);
+        out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_zeroed.position, big_target, big_zeroed.omega, out.torque[small_yaw], dither_big_yaw }, dt);
+    }
+    else if (shell_cmd == Cmd::SmallYawCalib)
     {
         if (solo_.small_active)
         {
@@ -284,7 +309,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         }
         StepSmallYawCalib(big_raw, small_raw, big_joint, small_joint, dt, out);
     }
-    else if (shell_cmd == 5)
+    else if (shell_cmd == Cmd::DownPitchCalib)
     {
         if (small_calib_.phase != CalibPhase::Idle)
         {
@@ -305,7 +330,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         StepDownPitchCalib(big_raw, small_raw, down_raw, big_joint, small_joint, down_joint, dt, out);
         skip_down_step = true;
     }
-    else if (shell_cmd == 3)
+    else if (shell_cmd == Cmd::SoloSmallYaw)
     {
         if (small_calib_.phase != CalibPhase::Idle)
         {
@@ -334,7 +359,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, solo_.big_lock, big_joint.omega, 0.0f, 0.0f }, dt);
         out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ small_joint.position, target_small_yaw, small_joint.omega, dither_small_yaw }, dt);
     }
-    else if (shell_cmd == 4)
+    else if (shell_cmd == Cmd::SoloBigYaw)
     {
         if (small_calib_.phase != CalibPhase::Idle)
         {
@@ -573,9 +598,9 @@ void GimbalManager::StepSmallYawCalib(const motor::Feedback& big_raw, const moto
         small_calib_.phase = CalibPhase::Idle;
         {
             std::lock_guard<std::mutex> lock(control_mutex_);
-            if (shell_cmd_ == 2)
+            if (shell_cmd_ == Cmd::SmallYawCalib)
             {
-                shell_cmd_ = 0;
+                shell_cmd_ = Cmd::Normal;
             }
         }
         out.torque[small_yaw] = 0.0f;
@@ -730,9 +755,9 @@ void GimbalManager::StepDownPitchCalib(const motor::Feedback& big_raw,
         down_calib_.phase = DownCalibPhase::Idle;
         {
             std::lock_guard<std::mutex> lock(control_mutex_);
-            if (shell_cmd_ == 5)
+            if (shell_cmd_ == Cmd::DownPitchCalib)
             {
-                shell_cmd_ = 0;
+                shell_cmd_ = Cmd::Normal;
             }
             target_.down = (lift_.cmd != 0) ? (45.0f * kDegToRad) : 0.0f;
         }

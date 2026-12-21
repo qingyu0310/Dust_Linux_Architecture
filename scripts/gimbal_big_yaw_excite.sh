@@ -98,7 +98,7 @@ run_phase() {
 
 if [[ "$DRY" -eq 0 ]]; then
     python3 "$CTL" -p "$SOCK" var set gimbal_dither_big_yaw 0 >/dev/null
-    python3 "$CTL" -p "$SOCK" var set gimbal_cmd_ 4 >/dev/null
+    python3 "$CTL" -p "$SOCK" var set gimbal_cmd_ 253 >/dev/null
     sleep 1.0
     python3 "$CTL" -p "$SOCK" log on "$STREAM"
     sleep 0.2

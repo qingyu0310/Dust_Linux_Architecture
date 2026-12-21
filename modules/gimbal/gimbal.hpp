@@ -82,16 +82,27 @@ public:
     bool Init(const Config& config);
 
     /**
-     * @brief 设置调试命令
-     * @param cmd 0=正常 1=失能（零力矩） 2=小 yaw 自动碰限位标定零点
+     * @brief 调试命令编号（用户命令 0 起正序；脚本/标定命令 255 起倒序）
      */
-    void SetShellCmd(uint8_t cmd);
+    struct Cmd
+    {
+        static constexpr uint8_t Normal         = 0;     // 正常/空闲
+        static constexpr uint8_t Disable        = 1;     // 失能（全轴零力矩）
+        static constexpr uint8_t LiftUp         = 2;     // 抬升（下 pitch → 45°，需小 yaw 在零位）
+        static constexpr uint8_t LiftDown       = 3;     // 下降（下 pitch → 0°，需小 yaw 在零位）
+        static constexpr uint8_t BigYawZero     = 4;     // 将当前大 yaw 电机角设为零点并回空闲
+
+        static constexpr uint8_t DownPitchCalib = 252;   // 下 pitch 碰限位标定（最低=0°）
+        static constexpr uint8_t SoloBigYaw     = 253;   // 锁小 yaw 单测大 yaw（辨识用）
+        static constexpr uint8_t SoloSmallYaw   = 254;   // 锁大 yaw 单测小 yaw（辨识用）
+        static constexpr uint8_t SmallYawCalib  = 255;   // 小 yaw 自动碰限位标定零点
+    };
 
     /**
-     * @brief 设置抬升指令（必须小 yaw 在零位才允许下 pitch 动作）
-     * @param lift 1=抬升（45°） 0=下降（0°）
+     * @brief 设置调试命令（见 Cmd）
+     * @param cmd 命令编号
      */
-    void SetLift(uint8_t lift);
+    void SetShellCmd(uint8_t cmd);
 
     /**
      * @brief 读取当前调试命令（线程安全）
@@ -289,7 +300,7 @@ private:
 
     mutable std::mutex control_mutex_;          // 保护 shell 可写状态
 
-    uint8_t    shell_cmd_ = 0;         		    // 0=正常 1=失能 2=小 yaw 标零 3=单测小 yaw 4=单测大 yaw 5=下 pitch 标限位(最低=0°)
+    uint8_t    shell_cmd_ = 0;         		    // 当前命令（见 Cmd）
  
     bool       over_torque_latch_ = false;      // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
 	

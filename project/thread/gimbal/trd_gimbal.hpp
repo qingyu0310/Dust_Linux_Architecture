@@ -64,21 +64,21 @@ constexpr modules::gimbal::SmallYaw::Config kSmallYawConfig
      0.55f,                                                     // ff_vel（目标角速度前馈，抵消 kd·ω 跟随滞后并避免阶跃过冲）
 };
 
-// 下 pitch 控制器参数：基于辨识模型 (J≈0.114, c≈0.81) 按过阻尼 ζ=1.15, ωn=15 整定
+// 下 pitch 控制器参数：基于辨识模型 (J≈0.143, c≈1.30) 按过阻尼 ζ=1.51, ωn=15 整定
 constexpr modules::gimbal::PitchDown::Config kPitchDownConfig
 {
-    { "down_pitch", -1.0f, -65.40f * kDegToRad, 27.0f },  		// motor：方向/零位/力矩上限
-     26.0f,                    									// kp（J·ωn² ≈ 25.7）
+    { "down_pitch", -1.0f, -67.30f * kDegToRad, 27.0f },  		// motor：方向/零位（最低硬限位=0°）/力矩上限
+     32.0f,                    									// kp（J·ωn² ≈ 32.2）
      25.0f,                    									// ki（消除静摩擦残差，防过冲）
-     6.0f,                     									// kd（加大阻尼，抑制下行越限）
-     1.5f,                     									// i_max：积分上限 N·m（覆盖静摩擦+残余重力）
+     6.5f,                     									// kd（过阻尼，抑制下行越限）
+     1.6f,                     									// i_max：积分上限 N·m（覆盖 c≈1.30 静摩擦+残余重力）
      4.0f    * kDegToRad,      									// i_separate：±4° 内才积分，大误差不累积防超调
-    -5.0f    * kDegToRad,      									// position_min：-5°（零位系）
-     60.0f   * kDegToRad,      									// position_max：60°（零位系）
+     0.0f    * kDegToRad,      									// position_min：0°（最低硬限位）
+     64.0f   * kDegToRad,      									// position_max：64°（实测最高硬限位 65.05°）
      2.0f,                     									// curve_duration：目标平滑时长 s
      1.0f    * kDegToRad,      									// reach_band：到位判据 ±1°（残差 1° 内视为完成工作）
-     0.839810f,                									// gravity_cos：重力前馈 cos(q) 系数 N·m（阶段 1 辨识）
-     0.051542f,                									// gravity_sin：重力前馈 sin(q) 系数 N·m（阶段 1 辨识）
+     0.932507f,                									// gravity_cos：重力前馈 cos(q) 系数 N·m（阶段 1 辨识）
+    -0.430628f,                									// gravity_sin：重力前馈 sin(q) 系数 N·m（阶段 1 辨识）
 };
 
 // 上 pitch 控制器参数：LQR + ESO（增益由 scripts/gimbal_lqr_tune.py 离线整定）

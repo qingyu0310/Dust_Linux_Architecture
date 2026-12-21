@@ -470,31 +470,31 @@ private:
 
     struct UnwrapState
     {
-        float prev      = 0.0f;    // 上一拍原始角 rad
-        float unwrapped = 0.0f;    // 连续解卷角 rad
-        bool  ready     = false;   // 是否已初始化基准角
+        float prev      = 0.0f;    				// 上一拍原始角 rad
+        float unwrapped = 0.0f;    				// 连续解卷角 rad
+        bool  ready     = false;   				// 是否已初始化基准角
     };
 
     struct EsoState
     {
-        float last_torque    = 0.0f;    // 上一拍限幅后实际力矩 N·m
-        float standstill_div = 0.0f;    // 停住降频计数
-        bool  ready          = false;   // ESO 是否已按实测 dt 初始化
+        float last_torque    = 0.0f;    		// 上一拍限幅后实际力矩 N·m
+        float standstill_div = 0.0f;    		// 停住降频计数
+        bool  ready          = false;   		// ESO 是否已按实测 dt 初始化
     };
 
     struct TargetVelState
     {
-        float prev  = 0.0f;    // 上一拍目标角 rad
-        float lpf   = 0.0f;    // 低通后的目标角速度 rad/s
-        bool  ready = false;   // 是否已初始化上一拍目标角
+        float prev  = 0.0f;    					// 上一拍目标角 rad
+        float lpf   = 0.0f;    					// 低通后的目标角速度 rad/s
+        bool  ready = false;   					// 是否已初始化上一拍目标角
     };
 
-    Config                config_ {};          // 静态配置，Init 后不变
-    alg::lqr::Lqr<2, 1>   lqr_ {};             // 反馈增益（离线整定）
-    alg::observer::Eso<3> eso_ {};             // 三阶 LESO：θ / θ̇ / 总扰动
-    UnwrapState           unwrap_     {};      // 多圈解卷状态
-    EsoState              eso_state_  {};      // ESO 运行状态
-    TargetVelState        target_vel_ {};      // 目标角速度前馈状态
+    Config                config_ {};          	// 静态配置，Init 后不变
+    alg::lqr::Lqr<2, 1>   lqr_ {};             	// 反馈增益（离线整定）
+    alg::observer::Eso<3> eso_ {};             	// 三阶 LESO：θ / θ̇ / 总扰动
+    UnwrapState           unwrap_     {};      	// 多圈解卷状态
+    EsoState              eso_state_  {};      	// ESO 运行状态
+    TargetVelState        target_vel_ {};      	// 目标角速度前馈状态
 };
 
 } // namespace modules::gimbal
