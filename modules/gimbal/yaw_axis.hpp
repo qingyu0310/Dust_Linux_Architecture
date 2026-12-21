@@ -69,7 +69,8 @@ public:
                 float dt,
                 float& big_target,
                 float& small_target,
-                float& world_target)
+                float& world_target,
+                bool lock_small_zero = false)
     {
         world_ref_ = Wrap(world_ref_ + remote_yaw * kYawRateLimitRad * dt);
 
@@ -77,8 +78,8 @@ public:
         const float base     = Wrap(world_yaw - big_joint - small_joint);
         const float body_ref = Wrap(world_ref_ - base);
 
-        // 小 yaw 软限随下 pitch 角度线性变化：0° → 0°，≥45° → ±30°（当前满额软限）
-        const float limit_scale = std::clamp(down_pitch / kDownPitchFullRad, 0.0f, 1.0f);
+        // 小 yaw 软限随下 pitch 角度线性变化：0° → 0°，≥45° → ±30°；抬升/下降未到位时强制锁 0°
+        const float limit_scale = lock_small_zero ? 0.0f : std::clamp(down_pitch / kDownPitchFullRad, 0.0f, 1.0f);
         const float soft_limit  = kSmallSoftLimitRad * limit_scale;
 
         // 目标需求给到小轴；超出当前动态软限的部分推给大轴参考

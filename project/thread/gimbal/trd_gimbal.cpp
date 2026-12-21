@@ -47,7 +47,8 @@ static float    dither_down_     	  = 0.0f;                  	// 下 pitch 环�
 
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
-static uint8_t  shell_cmd_  = 0;                     	        // 0=正常 1=持续发失能命令 2=小 yaw 自动碰限位标定零点
+static uint8_t  shell_cmd_  = 0;                     	        // 0=正常 1=失能 2=小 yaw 标零 3=单测小 yaw 4=单测大 yaw 5=下 pitch 标限位(最低=0°)
+static uint8_t  lift_cmd_   = 1;                                // 1=抬升（45°） 0=下降（0°）
 
 static std::mutex var_mutex_;
 static bool       have_last_tick_ = false;                  	// 是否已有上一拍
@@ -193,6 +194,14 @@ static void SetShellCmd(const debug::VarEntry&, double value, void*)
 }
 
 /**
+ * @brief shell 设置抬升指令（1=抬升 45° 0=下降 0°，需小 yaw 在零位才允许动作）
+ */
+static void SetLift(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetLift(static_cast<uint8_t>(value));
+}
+
+/**
  * @brief shell 设置大 yaw 目标角（度 → rad）
  */
 static void SetTargetBigYaw(const debug::VarEntry&, double value, void*)
@@ -296,6 +305,7 @@ REGISTER_INIT(thread_init, LateInit, Mid, "gimbal_init");
 REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_start");
 
 REGISTER_SHELL_VAR_NOTIFY("gimbal_cmd_",             shell_cmd_,            var_mutex_, SetShellCmd,       nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_lift",             lift_cmd_,             var_mutex_, SetLift,           nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_target_big_yaw",   target_big_yaw_deg_,   var_mutex_, SetTargetBigYaw,   nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_target_small_yaw", target_small_yaw_deg_, var_mutex_, SetTargetSmallYaw, nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_target_down",      target_down_deg_,      var_mutex_, SetTargetDown,     nullptr);

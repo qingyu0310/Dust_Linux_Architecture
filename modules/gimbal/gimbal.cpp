@@ -31,13 +31,11 @@ bool GimbalManager::Init(const Config& config)
     {
         std::lock_guard<std::mutex> lock(control_mutex_);
 
-        target_big_yaw_   = config.target_big_yaw;
-        target_small_yaw_ = config.target_small_yaw;
-        target_up_        = config.target_up;
-        target_down_      = config.target_down;
-        dither_big_yaw_   = 0.0f;
-        dither_small_yaw_ = 0.0f;
-        dither_down_      = 0.0f;
+        target_.big_yaw   = config.target_big_yaw;
+        target_.small_yaw = config.target_small_yaw;
+        target_.up        = config.target_up;
+        target_.down      = config.target_down;
+        dither_           = AxisDithers {};
         shell_cmd_        = 0;
     }
 
@@ -55,6 +53,15 @@ void GimbalManager::SetShellCmd(uint8_t cmd)
     std::lock_guard<std::mutex> lock(control_mutex_);
 
     shell_cmd_ = cmd;
+}
+
+void GimbalManager::SetLift(uint8_t lift)
+{
+    std::lock_guard<std::mutex> lock(control_mutex_);
+
+    lift_.cmd        = (lift != 0) ? 1 : 0;
+    target_.down     = (lift_.cmd != 0) ? (45.0f * kDegToRad) : 0.0f;
+    lift_.hold_valid = false;
 }
 
 /**
@@ -79,21 +86,21 @@ void GimbalManager::SetTarget(Slot slot, float rad)
 
     if (slot == Slot::BigYaw)
     {
-        target_big_yaw_ = rad;
+        target_.big_yaw = rad;
         yaw_coop_.SetWorldTarget(rad);
     }
     else if (slot == Slot::SmallYaw)
     {
-        target_small_yaw_ = rad;
+        target_.small_yaw = rad;
         yaw_coop_.SetWorldTarget(rad);
     }
     else if (slot == Slot::UpPitch)
     {
-        target_up_ = rad;
+        target_.up = rad;
     }
     else if (slot == Slot::DownPitch)
     {
-        target_down_ = rad;
+        target_.down = rad;
     }
 }
 
@@ -105,7 +112,7 @@ void GimbalManager::SetDitherBigYaw(float torque_nm)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
 
-    dither_big_yaw_ = std::clamp(torque_nm, -3.0f, 3.0f);
+    dither_.big_yaw = std::clamp(torque_nm, -3.0f, 3.0f);
 }
 
 /**
@@ -116,7 +123,7 @@ void GimbalManager::SetDitherSmallYaw(float torque_nm)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
 
-    dither_small_yaw_ = std::clamp(torque_nm, -3.0f, 3.0f);
+    dither_.small_yaw = std::clamp(torque_nm, -3.0f, 3.0f);
 }
 
 /**
@@ -127,7 +134,7 @@ void GimbalManager::SetDitherDown(float torque_nm)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
 
-    dither_down_ = std::clamp(torque_nm, -3.0f, 3.0f);
+    dither_.down = std::clamp(torque_nm, -3.0f, 3.0f);
 }
 
 /**
@@ -141,27 +148,27 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 {
     out = Output {};
 
-    uint8_t shell_cmd        = 0;
-    float   target_big_yaw   = 0.0f;
-    float   target_small_yaw = 0.0f;
-    float   target_up        = 0.0f;
-    float   target_down      = 0.0f;
-    float   dither_big_yaw   = 0.0f;
-    float   dither_small_yaw = 0.0f;
-    float   dither_down      = 0.0f;
+    uint8_t     shell_cmd = 0;
+    uint8_t     lift_cmd  = 1;
+    AxisTargets targets {};
+    AxisDithers dithers {};
 
     {
         std::lock_guard<std::mutex> lock(control_mutex_);
 
-        shell_cmd        = shell_cmd_;
-        target_big_yaw   = target_big_yaw_;
-        target_small_yaw = target_small_yaw_;
-        target_up        = target_up_;
-        target_down      = target_down_;
-        dither_big_yaw   = dither_big_yaw_;
-        dither_small_yaw = dither_small_yaw_;
-        dither_down      = dither_down_;
+        shell_cmd = shell_cmd_;
+        lift_cmd  = lift_.cmd;
+        targets   = target_;
+        dithers   = dither_;
     }
+
+    float& target_big_yaw   = targets.big_yaw;
+    float& target_small_yaw = targets.small_yaw;
+    float& target_up        = targets.up;
+    float& target_down      = targets.down;
+    const float dither_big_yaw   = dithers.big_yaw;
+    const float dither_small_yaw = dithers.small_yaw;
+    const float dither_down      = dithers.down;
 
     if (shell_cmd == 1)
     {
@@ -244,9 +251,10 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     // 大小 yaw 协同：±40° 软限内小 yaw 先动、大 yaw 不动；超软限才推大 yaw
     const motor::Feedback big_raw     = ToMotor(feedback.motor[big_yaw]);
     const motor::Feedback small_raw   = ToMotor(feedback.motor[small_yaw]);
+    const motor::Feedback down_raw    = ToMotor(feedback.motor[down]);
     const motor::Joint    big_joint   = big_yaw_.ToJoint(big_raw);
     const motor::Joint    small_joint = small_yaw_.ToJoint(small_raw);
-    const motor::Joint    down_joint  = pitch_down_.ToJoint(ToMotor(feedback.motor[down]));
+    const motor::Joint    down_joint  = pitch_down_.ToJoint(down_raw);
 
     const float world_yaw   = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(attitude.yaw * kDegToRad)));
     const float world_omega = -attitude.gyro[2];   // IMU 倒装（roll≈±180°），gyro_z 与 world_yaw 反向
@@ -255,68 +263,95 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     float small_target = 0.0f;
     float world_target = 0.0f;
 
+    bool skip_down_step = false;
     if (shell_cmd == 2)
     {
-        if (solo_small_yaw_active_)
+        if (solo_.small_active)
         {
-            solo_small_yaw_active_ = false;
+            solo_.small_active = false;
             small_yaw_.Reset();
         }
-        if (solo_big_yaw_active_)
+        if (solo_.big_active)
         {
-            solo_big_yaw_active_ = false;
+            solo_.big_active = false;
             big_yaw_.Reset();
             small_yaw_.Reset();
+        }
+        if (down_calib_.phase != DownCalibPhase::Idle)
+        {
+            down_calib_.phase = DownCalibPhase::Idle;
+            pitch_down_.Reset();
         }
         StepSmallYawCalib(big_raw, small_raw, big_joint, small_joint, dt, out);
     }
-    else if (shell_cmd == 3)
+    else if (shell_cmd == 5)
     {
-        if (calib_phase_ != CalibPhase::Idle)
+        if (small_calib_.phase != CalibPhase::Idle)
         {
-            calib_phase_ = CalibPhase::Idle;
+            small_calib_.phase = CalibPhase::Idle;
             small_yaw_.Reset();
         }
-        if (solo_big_yaw_active_)
+        if (solo_.small_active)
         {
-            solo_big_yaw_active_ = false;
+            solo_.small_active = false;
+            small_yaw_.Reset();
+        }
+        if (solo_.big_active)
+        {
+            solo_.big_active = false;
             big_yaw_.Reset();
             small_yaw_.Reset();
         }
-        if (!solo_small_yaw_active_)
+        StepDownPitchCalib(big_raw, small_raw, down_raw, big_joint, small_joint, down_joint, dt, out);
+        skip_down_step = true;
+    }
+    else if (shell_cmd == 3)
+    {
+        if (small_calib_.phase != CalibPhase::Idle)
         {
-            solo_big_lock_         = big_joint.position;
-            solo_small_yaw_active_ = true;
+            small_calib_.phase = CalibPhase::Idle;
+            small_yaw_.Reset();
+        }
+        if (solo_.big_active)
+        {
+            solo_.big_active = false;
+            big_yaw_.Reset();
+            small_yaw_.Reset();
+        }
+        if (!solo_.small_active)
+        {
+            solo_.big_lock     = big_joint.position;
+            solo_.small_active = true;
             {
                 std::lock_guard<std::mutex> lock(control_mutex_);
-                target_small_yaw_ = small_joint.position;
+                target_.small_yaw = small_joint.position;
             }
             target_small_yaw = small_joint.position;
             small_yaw_.Reset();
         }
 
         // 锁死大 yaw 在当前关节角，小 yaw 脱开 YawCoop 直接按关节角闭环（纯单轴辨识）
-        out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, solo_big_lock_, big_joint.omega, 0.0f, 0.0f }, dt);
+        out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, solo_.big_lock, big_joint.omega, 0.0f, 0.0f }, dt);
         out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ small_joint.position, target_small_yaw, small_joint.omega, dither_small_yaw }, dt);
     }
     else if (shell_cmd == 4)
     {
-        if (calib_phase_ != CalibPhase::Idle)
+        if (small_calib_.phase != CalibPhase::Idle)
         {
-            calib_phase_ = CalibPhase::Idle;
+            small_calib_.phase = CalibPhase::Idle;
             small_yaw_.Reset();
         }
-        if (solo_small_yaw_active_)
+        if (solo_.small_active)
         {
-            solo_small_yaw_active_ = false;
+            solo_.small_active = false;
             small_yaw_.Reset();
         }
-        if (!solo_big_yaw_active_)
+        if (!solo_.big_active)
         {
-            solo_big_yaw_active_ = true;
+            solo_.big_active = true;
             {
                 std::lock_guard<std::mutex> lock(control_mutex_);
-                target_big_yaw_ = big_joint.position;
+                target_.big_yaw = big_joint.position;
             }
             target_big_yaw = big_joint.position;
             big_yaw_.Reset();
@@ -329,23 +364,29 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     }
     else
     {
-        if (calib_phase_ != CalibPhase::Idle)
+        if (small_calib_.phase != CalibPhase::Idle)
         {
-            calib_phase_ = CalibPhase::Idle;
+            small_calib_.phase = CalibPhase::Idle;
             small_yaw_.Reset();
             yaw_coop_.Init(big_joint.position, world_yaw);
         }
-        if (solo_small_yaw_active_)
+        if (solo_.small_active)
         {
-            solo_small_yaw_active_ = false;
+            solo_.small_active = false;
             small_yaw_.Reset();
             yaw_coop_.Init(big_joint.position, world_yaw);
         }
-        if (solo_big_yaw_active_)
+        if (solo_.big_active)
         {
-            solo_big_yaw_active_ = false;
+            solo_.big_active = false;
             big_yaw_.Reset();
             small_yaw_.Reset();
+            yaw_coop_.Init(big_joint.position, world_yaw);
+        }
+        if (down_calib_.phase != DownCalibPhase::Idle)
+        {
+            down_calib_.phase = DownCalibPhase::Idle;
+            pitch_down_.Reset();
             yaw_coop_.Init(big_joint.position, world_yaw);
         }
 
@@ -354,15 +395,45 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
             yaw_coop_.Init(big_joint.position, world_yaw);
         }
 
-        yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, down_joint.position, dt, big_target, small_target, world_target);
+        // 抬升/下降门禁：下 pitch 未到位前先锁小 yaw 回零；小 yaw 到零点（±2°）内才允许下 pitch 动作
+        static constexpr float kLiftSmallZeroBandRad = 2.0f * kDegToRad;
+        const bool down_reached    = pitch_down_.Reached(down_joint, target_down);
+        const bool lock_small_zero = !down_reached || (lift_cmd == 0);
+
+        yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, down_joint.position, dt, big_target, small_target, world_target, lock_small_zero);
+
+        if (!down_reached)
+        {
+            const bool small_at_zero = std::fabs(small_joint.position) <= kLiftSmallZeroBandRad;
+            if (!small_at_zero)
+            {
+                if (!lift_.hold_valid)
+                {
+                    lift_.hold_pos   = std::isfinite(down_joint.position) ? down_joint.position : target_down;
+                    lift_.hold_valid = true;
+                }
+                target_down = lift_.hold_pos;
+            }
+            else
+            {
+                lift_.hold_valid = false;
+            }
+        }
+        else
+        {
+            lift_.hold_valid = false;
+        }
 
         out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ world_yaw, world_target, world_omega, dither_small_yaw }, dt);
         out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, big_target, big_joint.omega, out.torque[small_yaw], dither_big_yaw }, dt);
     }
 
-    out.torque[down] 	  = pitch_down_.Step(ToMotor(feedback.motor[down]), PitchDownInput{ target_down, dither_down }, dt);
+    if (!skip_down_step)
+    {
+        out.torque[down] = pitch_down_.Step(down_raw, PitchDownInput{ target_down, dither_down }, dt);
+    }
     out.torque[up]   	  = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, -attitude.gyro[1], target_up }, dt);
-    out.down_pitch_done   = pitch_down_.Reached(down_joint, target_down);
+    out.down_pitch_done   = pitch_down_.Reached(down_joint, (lift_cmd != 0) ? (45.0f * kDegToRad) : 0.0f);
 
     // 最终发送力矩保护：非有限值 / 严格超限立即锁 0；正常满幅饱和连续超过 200 拍（200 ms）锁 0
     static constexpr uint16_t kSatFramesLimit = 200;
@@ -461,11 +532,10 @@ motor::Feedback GimbalManager::ToMotor(const topic::ecat_rx_pdo::GimbalFeedback&
 void GimbalManager::ResetAll()
 {
     yaw_coop_.Reset();
-    calib_phase_           = CalibPhase::Idle;
-    calib_timer_           = 0.0f;
-    calib_stall_timer_     = 0.0f;
-    solo_small_yaw_active_ = false;
-    solo_big_yaw_active_   = false;
+    small_calib_     = SmallCalibState {};
+    down_calib_      = DownCalibState {};
+    solo_            = SoloState {};
+    lift_.hold_valid = false;
     ForEach([](auto& axis) { axis.Reset(); });
     for (uint8_t i = 0; i < kSlotCount; ++i)
     {
@@ -500,7 +570,7 @@ void GimbalManager::StepSmallYawCalib(const motor::Feedback& big_raw, const moto
             small_yaw_.Reset();
             yaw_coop_.Reset();
         }
-        calib_phase_ = CalibPhase::Idle;
+        small_calib_.phase = CalibPhase::Idle;
         {
             std::lock_guard<std::mutex> lock(control_mutex_);
             if (shell_cmd_ == 2)
@@ -511,68 +581,68 @@ void GimbalManager::StepSmallYawCalib(const motor::Feedback& big_raw, const moto
         out.torque[small_yaw] = 0.0f;
     };
 
-    if (calib_phase_ == CalibPhase::Idle)
+    if (small_calib_.phase == CalibPhase::Idle)
     {
-        calib_big_target_   = big_joint.position;
-        calib_small_target_ = small_joint.position;
-        calib_phase_        = CalibPhase::SeekPos;
-        calib_timer_        = 0.0f;
-        calib_stall_timer_  = 0.0f;
-        DUST_LOG_INF("small_yaw zero calib: start (big_yaw locked at %.2f deg)", static_cast<double>(calib_big_target_ * kRadToDeg));
+        small_calib_.big_target   = big_joint.position;
+        small_calib_.small_target = small_joint.position;
+        small_calib_.phase        = CalibPhase::SeekPos;
+        small_calib_.timer        = 0.0f;
+        small_calib_.stall_timer  = 0.0f;
+        DUST_LOG_INF("small_yaw zero calib: start (big_yaw locked at %.2f deg)", static_cast<double>(small_calib_.big_target * kRadToDeg));
     }
 
-    out.torque[big_yaw] = big_yaw_.Step(big_raw, BigYawInput{big_joint.position, calib_big_target_, big_joint.omega, 0.0f, 0.0f}, dt);
+    out.torque[big_yaw] = big_yaw_.Step(big_raw, BigYawInput{big_joint.position, small_calib_.big_target, big_joint.omega, 0.0f, 0.0f}, dt);
 
-    if (calib_phase_ == CalibPhase::SeekPos || calib_phase_ == CalibPhase::SeekNeg)
+    if (small_calib_.phase == CalibPhase::SeekPos || small_calib_.phase == CalibPhase::SeekNeg)
     {
-        const bool seeking_pos = (calib_phase_ == CalibPhase::SeekPos);
-        calib_small_target_ += (seeking_pos ? kCalibSweepRate : -kCalibSweepRate) * dt;
-        calib_small_target_  = std::clamp(calib_small_target_, small_joint.position - kCalibMaxLead, small_joint.position + kCalibMaxLead);
-        const float tau      = std::clamp(kCalibLqrK1 * (calib_small_target_ - small_joint.position) - kCalibLqrK2 * small_joint.omega, -kCalibTorqueMax, kCalibTorqueMax);
-        calib_timer_ += dt;
-        calib_stall_timer_ = (calib_timer_ >= kMinSeekTime && std::fabs(small_joint.omega) < kStallOmega)
-                           ? (calib_stall_timer_ + dt) : 0.0f;
+        const bool seeking_pos = (small_calib_.phase == CalibPhase::SeekPos);
+        small_calib_.small_target += (seeking_pos ? kCalibSweepRate : -kCalibSweepRate) * dt;
+        small_calib_.small_target  = std::clamp(small_calib_.small_target, small_joint.position - kCalibMaxLead, small_joint.position + kCalibMaxLead);
+        const float tau      = std::clamp(kCalibLqrK1 * (small_calib_.small_target - small_joint.position) - kCalibLqrK2 * small_joint.omega, -kCalibTorqueMax, kCalibTorqueMax);
+        small_calib_.timer += dt;
+        small_calib_.stall_timer = (small_calib_.timer >= kMinSeekTime && std::fabs(small_joint.omega) < kStallOmega)
+                           ? (small_calib_.stall_timer + dt) : 0.0f;
         out.torque[small_yaw] = small_yaw_.ToDrive(tau);
 
-        if ((calib_timer_ >= kMinSeekTime && calib_stall_timer_ >= kStallConfirm) || calib_timer_ >= kSeekTimeout)
+        if ((small_calib_.timer >= kMinSeekTime && small_calib_.stall_timer >= kStallConfirm) || small_calib_.timer >= kSeekTimeout)
         {
             if (seeking_pos)
             {
-                calib_pos_raw_      = small_raw.position;
-                calib_small_target_ = small_joint.position;
-                calib_phase_        = CalibPhase::SeekNeg;
-                calib_timer_        = 0.0f;
-                calib_stall_timer_  = 0.0f;
-                DUST_LOG_INF("small_yaw zero calib: pos_raw=%.2f deg", static_cast<double>(calib_pos_raw_ * kRadToDeg));
+                small_calib_.pos_raw      = small_raw.position;
+                small_calib_.small_target = small_joint.position;
+                small_calib_.phase        = CalibPhase::SeekNeg;
+                small_calib_.timer        = 0.0f;
+                small_calib_.stall_timer  = 0.0f;
+                DUST_LOG_INF("small_yaw zero calib: pos_raw=%.2f deg", static_cast<double>(small_calib_.pos_raw * kRadToDeg));
             }
             else
             {
-                calib_neg_raw_     = small_raw.position;
-                const float travel = std::fabs(calib_pos_raw_ - calib_neg_raw_);
+                small_calib_.neg_raw = small_raw.position;
+                const float travel   = std::fabs(small_calib_.pos_raw - small_calib_.neg_raw);
                 if (travel < kMinTravelRad)
                 {
                     DUST_LOG_ERR("small_yaw zero calib aborted: travel=%.2f deg (<20 deg), raw=[%.2f, %.2f] deg",
                                  static_cast<double>(travel * kRadToDeg),
-                                 static_cast<double>(calib_neg_raw_ * kRadToDeg),
-                                 static_cast<double>(calib_pos_raw_ * kRadToDeg));
+                                 static_cast<double>(small_calib_.neg_raw * kRadToDeg),
+                                 static_cast<double>(small_calib_.pos_raw * kRadToDeg));
                     finish_calib(false);
                     return;
                 }
 
                 const float old_zero   = small_yaw_.ZeroOffset();
-                const float center_raw = 0.5f * (calib_pos_raw_ + calib_neg_raw_);
+                const float center_raw = 0.5f * (small_calib_.pos_raw + small_calib_.neg_raw);
                 const float new_zero   = small_yaw_.ToJoint(motor::Feedback{motor::State::Enabled, center_raw, 0.0f, 0.0f}).position + old_zero;
                 small_yaw_.SetZeroOffset(new_zero);
 
-                calib_small_target_   = small_yaw_.ToJoint(small_raw).position;
-                calib_phase_          = CalibPhase::ReturnZero;
-                calib_timer_          = 0.0f;
-                calib_stall_timer_    = 0.0f;
+                small_calib_.small_target = small_yaw_.ToJoint(small_raw).position;
+                small_calib_.phase        = CalibPhase::ReturnZero;
+                small_calib_.timer        = 0.0f;
+                small_calib_.stall_timer  = 0.0f;
                 out.torque[small_yaw] = 0.0f;
 
                 DUST_LOG_INF("small_yaw zero calib done: raw=[%.2f, %.2f] deg (span=%.2f deg) -> new zero_offset=%.2f deg (old=%.2f deg)",
-                             static_cast<double>(calib_neg_raw_ * kRadToDeg),
-                             static_cast<double>(calib_pos_raw_ * kRadToDeg),
+                             static_cast<double>(small_calib_.neg_raw * kRadToDeg),
+                             static_cast<double>(small_calib_.pos_raw * kRadToDeg),
                              static_cast<double>(travel * kRadToDeg),
                              static_cast<double>(new_zero * kRadToDeg),
                              static_cast<double>(old_zero * kRadToDeg));
@@ -581,26 +651,26 @@ void GimbalManager::StepSmallYawCalib(const motor::Feedback& big_raw, const moto
         return;
     }
 
-    if (calib_phase_ == CalibPhase::ReturnZero)
+    if (small_calib_.phase == CalibPhase::ReturnZero)
     {
-        calib_timer_ += dt;
+        small_calib_.timer += dt;
         const float step = kCalibSweepRate * dt;
-        if (calib_small_target_ > step)
+        if (small_calib_.small_target > step)
         {
-            calib_small_target_ -= step;
+            small_calib_.small_target -= step;
         }
-        else if (calib_small_target_ < -step)
+        else if (small_calib_.small_target < -step)
         {
-            calib_small_target_ += step;
+            small_calib_.small_target += step;
         }
         else
         {
-            calib_small_target_ = 0.0f;
+            small_calib_.small_target = 0.0f;
         }
-        const float tau = std::clamp(kCalibLqrK1 * (calib_small_target_ - small_joint.position) - kCalibLqrK2 * small_joint.omega, -kCalibTorqueMax, kCalibTorqueMax);
+        const float tau = std::clamp(kCalibLqrK1 * (small_calib_.small_target - small_joint.position) - kCalibLqrK2 * small_joint.omega, -kCalibTorqueMax, kCalibTorqueMax);
         out.torque[small_yaw] = small_yaw_.ToDrive(tau);
 
-        if ((std::fabs(small_joint.position) < 2.0f * kDegToRad && std::fabs(small_joint.omega) < 0.10f) || calib_timer_ >= kReturnTimeout)
+        if ((std::fabs(small_joint.position) < 2.0f * kDegToRad && std::fabs(small_joint.omega) < 0.10f) || small_calib_.timer >= kReturnTimeout)
         {
             finish_calib(true);
         }
@@ -608,6 +678,191 @@ void GimbalManager::StepSmallYawCalib(const motor::Feedback& big_raw, const moto
     }
 
     out.torque[small_yaw] = 0.0f;
+}
+
+/**
+ * @brief 下 pitch 自动碰硬限位标定（先锁小 yaw 回零，再探最低/最高限位并把最低点设为 0°）
+ */
+void GimbalManager::StepDownPitchCalib(const motor::Feedback& big_raw,
+                                       const motor::Feedback& small_raw,
+                                       const motor::Feedback& down_raw,
+                                       const motor::Joint& big_joint,
+                                       const motor::Joint& small_joint,
+                                       const motor::Joint& down_joint,
+                                       float dt,
+                                       Output& out)
+{
+    static constexpr float kDownSweepRate       = 0.50f;              // 慢速扫掠速率 rad/s（约 28.6°/s）
+    static constexpr float kDownMaxLead         = 0.25f;              // 目标相对实测最大超前 rad
+    static constexpr float kDownKp              = 26.0f;              // 与 PitchDown 一致
+    static constexpr float kDownKd              = 6.0f;               // 与 PitchDown 一致
+    static constexpr float kDownGravityCos      = 0.839810f;          // 重力前馈 cos(q)
+    static constexpr float kDownGravitySin      = 0.051542f;          // 重力前馈 sin(q)
+    static constexpr float kDownTorqueMax       = 4.50f;              // 寻位最大推力 N·m（实测升降峰流约 3.05 N·m）
+    static constexpr float kDownStallOmega      = 0.05f;              // 顶死判据 rad/s
+    static constexpr float kDownMinSeekTime     = 0.80f;              // 最短推动时间 s
+    static constexpr float kDownStallConfirm    = 0.60f;              // 连续顶死确认时间 s
+    static constexpr float kDownSeekTimeout     = 5.00f;              // 单向超时保护 s
+    static constexpr float kDownMinTravelRad    = 20.0f * kDegToRad;  // 有效行程下限
+    static constexpr float kDownReturnTimeout   = 3.00f;              // 回位超时 s
+    static constexpr float kSmallZeroBandRad    = 2.0f * kDegToRad;   // 小 yaw 回零判据 ±2°
+    static constexpr float kSmallZeroTimeout    = 3.00f;              // 等小 yaw 回零超时 s
+
+    const uint8_t big_yaw   = static_cast<uint8_t>(Slot::BigYaw);
+    const uint8_t small_yaw = static_cast<uint8_t>(Slot::SmallYaw);
+    const uint8_t down      = static_cast<uint8_t>(Slot::DownPitch);
+
+    auto calc_down_drive = [&](float target_rad)
+    {
+        const float grav = kDownGravityCos * std::cos(down_joint.position) + kDownGravitySin * std::sin(down_joint.position);
+        const float tau  = std::clamp(kDownKp * (target_rad - down_joint.position) - kDownKd * down_joint.omega + grav,
+                                      -kDownTorqueMax, kDownTorqueMax);
+        return pitch_down_.ToDrive(tau);
+    };
+
+    auto finish_calib = [&](bool reset_loops)
+    {
+        if (reset_loops)
+        {
+            pitch_down_.Reset();
+            yaw_coop_.Reset();
+        }
+        down_calib_.phase = DownCalibPhase::Idle;
+        {
+            std::lock_guard<std::mutex> lock(control_mutex_);
+            if (shell_cmd_ == 5)
+            {
+                shell_cmd_ = 0;
+            }
+            target_.down = (lift_.cmd != 0) ? (45.0f * kDegToRad) : 0.0f;
+        }
+    };
+
+    if (down_calib_.phase == DownCalibPhase::Idle)
+    {
+        down_calib_.big_lock    = big_joint.position;
+        down_calib_.target      = down_joint.position;
+        down_calib_.phase       = DownCalibPhase::WaitSmallYaw;
+        down_calib_.timer       = 0.0f;
+        down_calib_.stall_timer = 0.0f;
+        DUST_LOG_INF("down_pitch limit calib: start (waiting small_yaw -> 0 deg)");
+    }
+
+    // 标定期间锁死大 yaw、小 yaw 强制归零
+    out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, down_calib_.big_lock, big_joint.omega, 0.0f, 0.0f }, dt);
+    out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ small_joint.position, 0.0f, small_joint.omega, 0.0f }, dt);
+
+    if (down_calib_.phase == DownCalibPhase::WaitSmallYaw)
+    {
+        down_calib_.timer += dt;
+        out.torque[down]   = calc_down_drive(down_calib_.target);
+
+        if (std::fabs(small_joint.position) <= kSmallZeroBandRad)
+        {
+            down_calib_.phase       = DownCalibPhase::SeekNeg;
+            down_calib_.timer       = 0.0f;
+            down_calib_.stall_timer = 0.0f;
+            DUST_LOG_INF("down_pitch limit calib: small_yaw at zero (%.2f deg), seeking lowest stop",
+                         static_cast<double>(small_joint.position * kRadToDeg));
+        }
+        else if (down_calib_.timer >= kSmallZeroTimeout)
+        {
+            DUST_LOG_ERR("down_pitch limit calib aborted: small_yaw failed to reach zero (sm_j=%.2f deg)",
+                         static_cast<double>(small_joint.position * kRadToDeg));
+            out.torque[down] = calc_down_drive(down_calib_.target);
+            finish_calib(false);
+        }
+        return;
+    }
+
+    if (down_calib_.phase == DownCalibPhase::SeekNeg || down_calib_.phase == DownCalibPhase::SeekPos)
+    {
+        const bool seeking_neg = (down_calib_.phase == DownCalibPhase::SeekNeg);
+        down_calib_.target    += (seeking_neg ? -kDownSweepRate : kDownSweepRate) * dt;
+        down_calib_.target     = std::clamp(down_calib_.target, down_joint.position - kDownMaxLead, down_joint.position + kDownMaxLead);
+        out.torque[down]       = calc_down_drive(down_calib_.target);
+
+        down_calib_.timer       += dt;
+        down_calib_.stall_timer  = (down_calib_.timer >= kDownMinSeekTime && std::fabs(down_joint.omega) < kDownStallOmega)
+                                 ? (down_calib_.stall_timer + dt) : 0.0f;
+
+        if ((down_calib_.timer >= kDownMinSeekTime && down_calib_.stall_timer >= kDownStallConfirm) || down_calib_.timer >= kDownSeekTimeout)
+        {
+            if (seeking_neg)
+            {
+                down_calib_.neg_raw     = down_raw.position;
+                down_calib_.target      = down_joint.position;
+                down_calib_.phase       = DownCalibPhase::SeekPos;
+                down_calib_.timer       = 0.0f;
+                down_calib_.stall_timer = 0.0f;
+                DUST_LOG_INF("down_pitch limit calib: neg_raw=%.2f deg", static_cast<double>(down_calib_.neg_raw * kRadToDeg));
+            }
+            else
+            {
+                down_calib_.pos_raw = down_raw.position;
+                const float travel  = std::fabs(down_calib_.pos_raw - down_calib_.neg_raw);
+                if (travel < kDownMinTravelRad)
+                {
+                    DUST_LOG_ERR("down_pitch limit calib aborted: travel=%.2f deg (<20 deg), raw=[%.2f, %.2f] deg",
+                                 static_cast<double>(travel * kRadToDeg),
+                                 static_cast<double>(down_calib_.neg_raw * kRadToDeg),
+                                 static_cast<double>(down_calib_.pos_raw * kRadToDeg));
+                    out.torque[down] = calc_down_drive(down_joint.position);
+                    finish_calib(false);
+                    return;
+                }
+
+                // 令最低硬限位（neg_raw）对应关节角 0°
+                const float old_zero = pitch_down_.ZeroOffset();
+                const float new_zero = pitch_down_.ToJoint(motor::Feedback{ motor::State::Enabled, down_calib_.neg_raw, 0.0f, 0.0f }).position + old_zero;
+                pitch_down_.SetZeroOffset(new_zero);
+
+                down_calib_.target      = pitch_down_.ToJoint(down_raw).position;
+                down_calib_.phase       = DownCalibPhase::ReturnTarget;
+                down_calib_.timer       = 0.0f;
+                down_calib_.stall_timer = 0.0f;
+
+                DUST_LOG_INF("down_pitch limit calib done: span=[0.00, %.2f] deg (raw=[%.2f, %.2f] deg) -> new zero_offset=%.2f deg (old=%.2f deg)",
+                             static_cast<double>(travel * kRadToDeg),
+                             static_cast<double>(down_calib_.neg_raw * kRadToDeg),
+                             static_cast<double>(down_calib_.pos_raw * kRadToDeg),
+                             static_cast<double>(new_zero * kRadToDeg),
+                             static_cast<double>(old_zero * kRadToDeg));
+            }
+        }
+        return;
+    }
+
+    if (down_calib_.phase == DownCalibPhase::ReturnTarget)
+    {
+        down_calib_.timer += dt;
+        const float travel   = std::fabs(down_calib_.pos_raw - down_calib_.neg_raw);
+        const float goal_raw = (lift_.cmd != 0) ? (45.0f * kDegToRad) : 0.0f;
+        const float goal     = std::clamp(goal_raw, 0.0f, travel);
+        const float step     = kDownSweepRate * dt;
+        if (down_calib_.target > goal + step)
+        {
+            down_calib_.target -= step;
+        }
+        else if (down_calib_.target < goal - step)
+        {
+            down_calib_.target += step;
+        }
+        else
+        {
+            down_calib_.target = goal;
+        }
+
+        out.torque[down] = calc_down_drive(down_calib_.target);
+
+        if ((std::fabs(down_joint.position - goal) < 2.0f * kDegToRad && std::fabs(down_joint.omega) < 0.10f) || down_calib_.timer >= kDownReturnTimeout)
+        {
+            finish_calib(true);
+        }
+        return;
+    }
+
+    out.torque[down] = 0.0f;
 }
 
 } // namespace modules::gimbal
