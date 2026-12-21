@@ -33,3 +33,6 @@ if(CONFIG_TRD_GIMBAL)
     target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gimbal/trd_gimbal.cpp)
     target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gimbal)
 endif()
+
+target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/friction/trd_friction.cpp)
+target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/friction)

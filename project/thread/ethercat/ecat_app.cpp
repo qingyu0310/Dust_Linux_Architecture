@@ -11,6 +11,7 @@
 #include "pdo_layout.hpp"
 #include "log.hpp"
 #include "topic/chassis/chassis.hpp"
+#include "topic/friction/friction.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include "topic/imu/imu.hpp"
 #include <cstring>
@@ -20,8 +21,9 @@ namespace thread::ethercat::app
 
 using namespace topic;
 
-static Subscriber<chassis::Command> chassis_sub_   {chassis::sub_};  	// 底盘命令订阅者（过期判定在 Channel 内）
-static Subscriber<gimbal::Command>  gimbal_sub_    {gimbal::sub_};  	// 云台命令订阅者
+static Subscriber<chassis::Command>  chassis_sub_   {chassis::sub_};  	// 底盘命令订阅者（过期判定在 Channel 内）
+static Subscriber<gimbal::Command>   gimbal_sub_    {gimbal::sub_};  	// 云台命令订阅者
+static Subscriber<friction::Command> friction_sub_  {friction::sub_};   // 摩擦轮命令订阅者
 static bool entered_       = false;          									// 是否已打印进入 APP 提示
 static bool reset_to_boot_ = false;          									// 检测到新固件，正请求下位机软复位回 Bootloader
 
@@ -41,8 +43,9 @@ void Reset()
  */
 void BuildTx(RawPdo& out)
 {
-    chassis::Command chassis_pub {};
-    gimbal::Command  gimbal_pub  {};
+    chassis::Command  chassis_pub  {};
+    gimbal::Command   gimbal_pub   {};
+    friction::Command friction_pub {};
 
     const bool chassis_fresh = chassis_sub_.TakeLatest(chassis_pub) == Take::Ok;
     if (!chassis_fresh)
@@ -62,15 +65,20 @@ void BuildTx(RawPdo& out)
         DUST_LOG_DBG("ecat_tx_gimbal", "no fresh gimbal command, torque zeroed");
     }
 
+    if (friction_sub_.TakeLatest(friction_pub) != Take::Ok)
+    {
+        friction_pub = {};
+    }
+
     PdoOutputs outputs {};
     if (reset_to_boot_)
     {
-        outputs.Fill(chassis::Command{}, gimbal::Command{});
+        outputs.Fill(chassis::Command{}, gimbal::Command{}, friction::Command{});
         outputs.header.node_cmd = 1;  // 安全停机并软复位进入 Bootloader
     }
     else
     {
-        outputs.Fill(chassis_pub, gimbal_pub);
+        outputs.Fill(chassis_pub, gimbal_pub, friction_pub);
     }
     std::memcpy(&out, &outputs, sizeof(outputs));
 
@@ -113,7 +121,7 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
         const unsigned dirty = (ver >> 24) & 0xffu;
         const unsigned major = (ver >> 16) & 0xffu;
         const unsigned minor = (ver >> 8) & 0xffu;
-        const unsigned patch = ver & 0xffu;
+        const unsigned patch =  ver & 0xffu;
         DUST_LOG_OK("ecat: entered APP mode boot_state=%u fw=v%u.%u.%u%s git=0x%07x src=%u ota_ts=%llu",
                     static_cast<unsigned>(inputs.header.boot_state),
                     major, minor, patch, dirty ? "-dirty" : "",
@@ -159,6 +167,12 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
         gimbal::Feedback gimbal_feedback {};
         gimbal_feedback.Fill(inputs.remote, inputs.imu, inputs.gimbal_feedback);
         gimbal::pub_.Publish(gimbal_feedback);
+    }
+
+    {
+        friction::Feedback friction_feedback {};
+        friction_feedback.Fill(inputs.remote, inputs.friction_feedback);
+        friction::pub_.Publish(friction_feedback);
     }
 
     {
@@ -209,6 +223,8 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
                  static_cast<unsigned>(motor[0].status), static_cast<unsigned>(motor[1].status),
                  static_cast<unsigned>(motor[2].status), static_cast<unsigned>(motor[3].status));
 
+    const auto& friction_motor = inputs.friction_feedback;
+
     DUST_LOG_DBG("ecat_gimbal",
                  "st=%u/%u/%u/%u pos=%.3f/%.3f/%.3f/%.3f omega=%.2f/%.2f/%.2f/%.2f torque=%.2f/%.2f/%.2f/%.2f",
                  static_cast<unsigned>(gimbal_motor[0].status), static_cast<unsigned>(gimbal_motor[1].status),
@@ -219,6 +235,12 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
                  static_cast<double>(gimbal_motor[2].omega), static_cast<double>(gimbal_motor[3].omega),
                  static_cast<double>(gimbal_motor[0].torque), static_cast<double>(gimbal_motor[1].torque),
                  static_cast<double>(gimbal_motor[2].torque), static_cast<double>(gimbal_motor[3].torque));
+
+    DUST_LOG_DBG("ecat_friction",
+                 "st=%u/%u omega=%.2f/%.2f current=%.2f/%.2f",
+                 static_cast<unsigned>(friction_motor[0].status), static_cast<unsigned>(friction_motor[1].status),
+                 static_cast<double>(friction_motor[0].omega), static_cast<double>(friction_motor[1].omega),
+                 static_cast<double>(friction_motor[0].current), static_cast<double>(friction_motor[1].current));
 }
 
 } // namespace thread::ethercat::app

@@ -21,6 +21,7 @@
 #include "topic/chassis/chassis.hpp"
 #include "topic/ecat_rx_pdo/ecat_rx_pdo.hpp"
 #include "topic/ecat_tx_pdo/ecat_tx_pdo.hpp"
+#include "topic/friction/friction.hpp"
 #include "topic/gimbal/gimbal.hpp"
 
 namespace thread::ethercat
@@ -32,6 +33,7 @@ using topic::ecat_rx_pdo::ImuFeedback;
 using topic::ecat_rx_pdo::RemoteFeedback;
 using topic::ecat_tx_pdo::ChassisCommand;
 using topic::ecat_tx_pdo::CommandHeader;
+using topic::ecat_tx_pdo::FrictionCommand;
 using topic::ecat_tx_pdo::GimbalCommand;
 using topic::ecat_tx_pdo::kPdoBytes;
 using topic::boot_state::NodeMode;
@@ -76,12 +78,16 @@ static constexpr uint8_t  kDjiMotorCount 	    = topic::chassis::kMotorSlots;
 // 达妙电机槽数：大 yaw / 小 yaw / 上 pitch / 下 pitch
 static constexpr uint8_t  kGimbalCount 	 	    = topic::gimbal::kMotorSlots;
 
-static constexpr uint16_t kGimbalFeedbackOffset = kMotorFeedbackOffset + sizeof(DjiMotorFeedback) * kDjiMotorCount;
-static constexpr uint16_t kGimbalCommandOffset  = kMotorCommandOffset  + sizeof(ChassisCommand);
+// 摩擦轮槽数：CAN3 0x201 / 0x202
+static constexpr uint8_t  kFrictionCount        = 2;
 
-// 保留区长度：由总长与已用块推导，不写死（+165 fw_version +169 git_hash +173 flash_source +174 ota_timestamp 共 17 B）
-static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - 17;
-static constexpr uint16_t kOutputsReservedBytes = kPdoBytes - kGimbalCommandOffset  - sizeof(GimbalCommand);
+static constexpr uint16_t kGimbalFeedbackOffset  = kMotorFeedbackOffset + sizeof(DjiMotorFeedback) * kDjiMotorCount;
+static constexpr uint16_t kGimbalCommandOffset   = kMotorCommandOffset  + sizeof(ChassisCommand);
+static constexpr uint16_t kFrictionCommandOffset = kGimbalCommandOffset + sizeof(GimbalCommand);
+
+// 保留区长度：由总长与已用块推导，不写死（+165 fw_version +169 git_hash +173 flash_source +174 ota_timestamp 共 17 B，+182 friction_feedback[2] 共 18 B）
+static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - 17 - sizeof(DjiMotorFeedback) * kFrictionCount;
+static constexpr uint16_t kOutputsReservedBytes = kPdoBytes - kFrictionCommandOffset - sizeof(FrictionCommand);
 
 /**
  * @brief TxPDO：从站 → 主站，256 B
@@ -97,6 +103,7 @@ struct PdoInputs
     uint32_t          git_hash;                        // 偏移 +169：Git 8 位短 hash
     FlashSource       flash_source;                    // 偏移 +173：固件来源（0=Unknown, 1=Ota, 2=Manual）
     uint64_t          ota_timestamp;                   // 偏移 +174：最近一次成功 OTA 的上位机时间戳（Unix 秒）
+    DjiMotorFeedback  friction_feedback[kFrictionCount]; // 偏移 +182：槽 0–1 对应 CAN3 0x201–0x202
     uint8_t           padding[kInputsPaddingBytes];    // 补齐到 256 B
 
     /**
@@ -117,14 +124,16 @@ struct PdoOutputs
     CommandHeader     header;                          // 偏移 0
     ChassisCommand    chassis_command;                 // 偏移 kMotorCommandOffset
     GimbalCommand     gimbal_command;                  // 偏移 kGimbalCommandOffset
+    FrictionCommand   friction_command;                // 偏移 kFrictionCommandOffset（+40）
     uint8_t           reserved[kOutputsReservedBytes]; // 补齐到 256 B
 
     /**
-     * @brief 组一帧 RxPDO：命令头 + 底盘电流命令 + 云台力矩命令，预留区保持全零
-     * @param command 底盘命令（四路 C620 原始值）
-     * @param gimbal  云台命令（四槽力矩 + 命令状态）
+     * @brief 组一帧 RxPDO：命令头 + 底盘电流命令 + 云台力矩命令 + 摩擦轮电流命令，预留区保持全零
+     * @param command  底盘命令（四路 C620 原始值）
+     * @param gimbal   云台命令（四槽力矩 + 命令状态）
+     * @param friction 摩擦轮命令（两路电流原始值）
      */
-    void Fill(const topic::chassis::Command& command, const topic::gimbal::Command& gimbal)
+    void Fill(const topic::chassis::Command& command, const topic::gimbal::Command& gimbal, const topic::friction::Command& friction = {})
     {
         const auto begin = std::chrono::steady_clock::now();
 
@@ -136,6 +145,8 @@ struct PdoOutputs
             gimbal_command.torque[i] = gimbal.torque[i];
             gimbal_command.cmd[i]    = static_cast<uint8_t>(gimbal.cmd[i]);
         }
+
+        std::memcpy(friction_command.current, friction.current, sizeof(friction_command.current));
 
         const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - begin).count();
         header.compute_time_us = static_cast<uint32_t>(elapsed);
@@ -159,8 +170,10 @@ static_assert(offsetof(PdoInputs, fw_version) == 165, "fw_version must be at off
 static_assert(offsetof(PdoInputs, git_hash) == 169, "git_hash must be at offset 169");
 static_assert(offsetof(PdoInputs, flash_source) == 173, "flash_source must be at offset 173");
 static_assert(offsetof(PdoInputs, ota_timestamp) == 174, "ota_timestamp must be at offset 174");
+static_assert(offsetof(PdoInputs, friction_feedback) == 182, "friction_feedback must be at offset 182");
 static_assert(offsetof(PdoOutputs, chassis_command)  == kMotorCommandOffset, "chassis command must start at kMotorCommandOffset");
 static_assert(offsetof(PdoOutputs, gimbal_command) == kGimbalCommandOffset, "GimbalCommand must start at kGimbalCommandOffset");
+static_assert(offsetof(PdoOutputs, friction_command) == kFrictionCommandOffset, "FrictionCommand must start at kFrictionCommandOffset");
 
 namespace app
 {
