@@ -14,12 +14,12 @@ set -euo pipefail
 
 SOCK=/tmp/dust.sock
 LOG=/tmp/dust.log
-MODE=both
+MODE=dither
 DITHER_AMP=1.8
 DUR_SLOW=25
 DUR_DITHER=25
 STEP=0.02
-STREAM=gimbal_big_yaw
+STREAM=gimbal_yaw
 DRY=0
 
 usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
@@ -46,7 +46,7 @@ cleanup() {
     rm -f "$CMD_FILE"
     if [[ "$DRY" -eq 0 ]]; then
         python3 "$CTL" -p "$SOCK" var set gimbal_dither_big_yaw 0 >/dev/null 2>&1 || true
-        python3 "$CTL" -p "$SOCK" var set gimbal_target_big_yaw 0 >/dev/null 2>&1 || true
+        python3 "$CTL" -p "$SOCK" var set gimbal_cmd_ 0 >/dev/null 2>&1 || true
         python3 "$CTL" -p "$SOCK" log off "$STREAM" >/dev/null 2>&1 || true
     fi
 }
@@ -97,9 +97,8 @@ run_phase() {
 }
 
 if [[ "$DRY" -eq 0 ]]; then
-    python3 "$CTL" -p "$SOCK" var set gimbal_target_small_yaw 0 >/dev/null
-    python3 "$CTL" -p "$SOCK" var set gimbal_target_big_yaw 0 >/dev/null
     python3 "$CTL" -p "$SOCK" var set gimbal_dither_big_yaw 0 >/dev/null
+    python3 "$CTL" -p "$SOCK" var set gimbal_cmd_ 4 >/dev/null
     sleep 1.0
     python3 "$CTL" -p "$SOCK" log on "$STREAM"
     sleep 0.2
@@ -119,14 +118,15 @@ esac
 
 if [[ "$DRY" -eq 0 ]]; then
     python3 "$CTL" -p "$SOCK" var set gimbal_dither_big_yaw 0 >/dev/null
-    python3 "$CTL" -p "$SOCK" var set gimbal_target_big_yaw 0 >/dev/null
+    python3 "$CTL" -p "$SOCK" var set gimbal_cmd_ 0 >/dev/null
     python3 "$CTL" -p "$SOCK" log off "$STREAM"
-    echo "已清零 dither、写回目标 0°，日志流已关"
+    echo "已清零 dither、锁存当前姿态并恢复协同模式，日志流已关"
 
     STATE=/tmp/gimbal_big_yaw_state
     printf 'log=%s\nfrom=%s\nstream=%s\n' "$LOG" "$MARK" "$STREAM" > "$STATE"
 
+    sleep 0.3
     echo
-    echo "拟合（自动读 $STATE）："
-    echo "  ./scripts/gimbal_big_yaw_fit.py"
+    echo "开始拟合（自动读 $STATE）…"
+    python3 "$(cd "$(dirname "$0")" && pwd)/gimbal_big_yaw_fit.py"
 fi

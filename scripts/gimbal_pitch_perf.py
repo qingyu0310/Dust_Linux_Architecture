@@ -38,12 +38,19 @@ def send(sock_path, lines):
     """给调试台套接字发命令行"""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2.0)
             sock.connect(sock_path)
+            sock.sendall(b"req pitch_perf\n")
+            ack = sock.recv(1024).decode(errors="replace").strip()
+            if not ack.startswith("OK"):
+                raise RuntimeError(f"IPC 准入被拒绝: {ack}")
             for line in lines:
                 sock.sendall((line + "\n").encode())
-    except OSError as error:
-        print(f"!! 连不上 {sock_path}：{error}", file=sys.stderr)
-        print("   确认程序在跑（构建时开了 DUST_CMD_SHELL_SOCKET），且只有一个实例", file=sys.stderr)
+                time.sleep(0.02)
+            sock.sendall(b"bye\n")
+    except (OSError, RuntimeError) as error:
+        print(f"!! 连接/通信失败 {sock_path}：{error}", file=sys.stderr)
+        print("   确认程序在跑且只有一个实例", file=sys.stderr)
         raise SystemExit(1)
 
 
@@ -51,12 +58,18 @@ def send_timed(sock_path, lines, step):
     """一次连接、按 step 秒逐条发（用于正弦目标）"""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2.0)
             sock.connect(sock_path)
+            sock.sendall(b"req pitch_perf\n")
+            ack = sock.recv(1024).decode(errors="replace").strip()
+            if not ack.startswith("OK"):
+                raise RuntimeError(f"IPC 准入被拒绝: {ack}")
             for line in lines:
                 sock.sendall((line + "\n").encode())
                 time.sleep(step)
-    except OSError as error:
-        print(f"!! 连不上 {sock_path}：{error}", file=sys.stderr)
+            sock.sendall(b"bye\n")
+    except (OSError, RuntimeError) as error:
+        print(f"!! 连接/通信失败 {sock_path}：{error}", file=sys.stderr)
         raise SystemExit(1)
 
 

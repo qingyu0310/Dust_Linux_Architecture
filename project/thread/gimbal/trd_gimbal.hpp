@@ -28,39 +28,40 @@ constexpr float   kControlDT  = 0.001f;                        // 控制周期 s
 
 using Slot = modules::gimbal::Slot;
 
-// 大 yaw 控制器参数：±40° 软限内不主动动，超限或被拨动时用 LQR + ESO(1 kHz 电机角) 回位（J≈0.063）
+// 大 yaw 控制器参数：±40° 软限内不主动动，超限或被拨动时用 LQR + ESO(1 kHz 电机角) 回位（J≈0.114878）
 constexpr modules::gimbal::BigYaw::Config kBigYawConfig
 {
     { "big_yaw", -1.0f, 0.0f, 7.0f },
-    { 13.50f,   1.45f    },                                     // LQR K=[角度项, 角速度项]（略提刚度，维持 kd=1.45 防自激）
-     5.5f,                                                      // eso_bandwidth rad/s（减缓大行程时 z3 积分过冲）
-     15.873f,                                                   // eso_b0 = 1 / 0.063
+    { 24.00f,   2.50f    },                                     // LQR K=[角度项, 角速度项]（提高刚度，ωn≈14.5 rad/s, ζ≈0.75 防超调）
+     10.0f,                                                     // eso_bandwidth rad/s（加快消静差，压稳态回位残差 <0.3°）
+     8.705f,                                                    // eso_b0 = 1 / 0.114878
      0.05f,                                                     // speed_thresh
      0.05f * kDegToRad,                                         // deadband：0.05° 误差死区（紧回位）
      1.0f,                                                      // freeze_div
      58.0f,                                                     // notch_hz（对准 58 Hz 高频自激峰）
      1.2f,                                                      // notch_q（拓宽陷波覆盖 55~62 Hz 张紧模态）
      30.0f,                                                     // omega_lpf_hz（30 Hz 低通压 12-bit 量化，支撑 kd=1.90 不震荡）
-     0.25f,                                                     // fric_coulomb（c/ws=0.50 < kd=1.90）
+     0.35f,                                                     // fric_coulomb（实测 0.35~0.38 N·m；c/ws=0.70 < kd=1.45）
      0.5f,                                                      // fric_smooth
      0.30f,                                                     // ff_vel（下调速度前馈，抑制到位前过冲）
-     0.0f,                                                      // ff_react（先清零对比：刚才 +0.85 反把大 yaw 往前推了 +3.4°）
+     0.85f,                                                     // ff_react（小 yaw 反作用力矩前馈抵消）
 };
 
-// 小 yaw 控制器参数：±40° 内主导快响跟踪世界角（LQR + 温和 ESO 压残差 <0.5°，J≈0.001055）
+// 小 yaw 控制器参数：±40° 内主导快响跟踪世界角（LQR + 温和 ESO 压残差 <0.5°，J≈0.018475）
 constexpr modules::gimbal::SmallYaw::Config kSmallYawConfig
 {
-    { "small_yaw", 1.0f,  8.25f * kDegToRad, 7.0f },
-    { 8.00f, 0.45f },                                           // LQR K=[角度项, 角速度项]（提高刚度压跟踪滞后，同步补阻尼防超调）
-     7.0f,                                                      // eso_bandwidth（7 rad/s 平衡消静差速度与大阶跃过冲）
-     947.867f,                                                  // eso_b0 = 1 / 0.001055
+    { "small_yaw", 1.0f,  1.77f * kDegToRad, 7.0f },
+    { 13.00f, 0.70f },                                           // LQR K=[角度项, 角速度项]（ζ≈0.71 压低阶跃超调，仍避开 13 Hz 共振）
+     8.0f,                                                      // eso_bandwidth（8 rad/s：b0=54.13 已准，温和消静差不激 13 Hz）
+     54.127f,                                                   // eso_b0 = 1 / 0.018475
     -45.0f * kDegToRad,
      45.0f * kDegToRad,
      0.05f,                                                     // speed_thresh
      0.05f * kDegToRad,                                         // deadband：0.05° 误差死区
      1.0f,                                                      // freeze_div：停住不降频，避免低速极限环
-     0.22f,                                                     // fric_coulomb（c/ws=0.275 < kd=0.30，保证零速正阻尼）
+     0.20f,                                                     // fric_coulomb（温和补偿避免 13 Hz 同相耦合；剩余静摩擦由 ESO 补齐）
      0.8f,                                                      // fric_smooth
+     0.55f,                                                     // ff_vel（目标角速度前馈，抵消 kd·ω 跟随滞后并避免阶跃过冲）
 };
 
 // 下 pitch 控制器参数：基于辨识模型 (J≈0.114, c≈0.81) 按过阻尼 ζ=1.15, ωn=15 整定
@@ -84,14 +85,19 @@ constexpr modules::gimbal::PitchDown::Config kPitchDownConfig
 constexpr modules::gimbal::PitchUp::Config kPitchUpConfig
 {
     { "up_pitch", 1.0f, 0.0f, 7.0f },   						// motor：方向/零位/力矩上限
-    { 10.5f,      0.36f     },          						// LQR K=[角度项, 角速度项]（ωn≈55 rad/s, ζ≈0.94）
-     15.0f,                             						// ESO 带宽 ωo rad/s
-     287.109f,                          						// eso_b0 = 1/J
+    { 11.0f,      0.52f     },          						// LQR K=[角度项, 角速度项]（拉足阻尼 ζ≈1.03 消超调与谐振峰）
+     12.0f,                             						// ESO 带宽 ωo rad/s（保持低噪声增益 ωo³/b0≈10.1 防抖）
+     171.79f,                           						// eso_b0 = 1/J（J=0.005821）
     -20.0f * kDegToRad,                 						// position_min
      20.0f * kDegToRad,                 						// position_max
      0.05f,                             						// speed_thresh：|ω|<0.05 rad/s 视为停住
      0.08f * kDegToRad,                 						// deadband：0.08° 误差死区
      1.0f,                              						// freeze_div：停住时 ESO 降频倍数（1=不降频）
+     0.72f,                             						// gravity_cos：重力前馈 cos(θ) N·m（按 5 角度稳态力矩实测均值 0.72 N·m）
+     0.00f,                             						// gravity_sin：重力前馈 sin(θ) N·m（±10° 实测力矩基本平坦）
+     0.08f,                             						// fric_coulomb：库仑摩擦前馈 N·m（c/ws=0.10 温和补偿）
+     0.05f,                             						// fric_viscous：粘性摩擦前馈 N·m/(rad/s)（不抢 kd 阻尼）
+     0.80f,                             						// fric_smooth：库仑平滑速度尺度 rad/s
 };
 
 // 各轴总参数 + 默认目标

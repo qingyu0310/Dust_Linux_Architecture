@@ -41,13 +41,18 @@ ATTITUDE_RE = re.compile(
 STREAMS = ("ecat_header", "ecat_imu", "imu_attitude")
 
 
-def send_cmds(sock_path: str, cmds: list[str]) -> None:
+def send_cmds(sock_path: str, cmds: list[str], name: str = "imu_check") -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(2.0)
         s.connect(sock_path)
+        s.sendall(f"req {name}\n".encode())
+        ack = s.recv(1024).decode(errors="replace").strip()
+        if not ack.startswith("OK"):
+            raise RuntimeError(f"IPC 准入被拒绝: {ack}")
         for cmd in cmds:
             s.sendall((cmd + "\n").encode())
             time.sleep(0.02)
+        s.sendall(b"bye\n")
 
 
 def line_count(log_path: str) -> int:
@@ -316,13 +321,15 @@ def main() -> None:
         print(f"离线分析 {args.log}（第 {start_line} 行起）…")
     else:
         start_line = line_count(args.log)
-        print(f"正在采集 {args.dur:.1f}s（{', '.join(STREAMS)}，日志第 {start_line} 行起）…")
+        per_stream = max(args.dur / len(STREAMS), 1.0)
+        print(f"正在分段采集（共 {len(STREAMS)} 路，每路 {per_stream:.1f}s，日志第 {start_line} 行起）…")
         try:
-            send_cmds(args.sock, [f"log on {s}" for s in STREAMS])
-            time.sleep(args.dur)
+            for stream in STREAMS:
+                send_cmds(args.sock, [f"log on {stream}"])
+                time.sleep(per_stream)
         finally:
             try:
-                send_cmds(args.sock, [f"log off {s}" for s in STREAMS])
+                send_cmds(args.sock, [f"log off {STREAMS[-1]}"])
             except Exception:
                 pass
         time.sleep(0.15)

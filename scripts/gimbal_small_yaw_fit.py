@@ -43,7 +43,7 @@ def load_state():
 
 
 def parse_log(path, start, torque_key):
-    """返回 [(t, joint_deg, omega_joint, torque_joint, dt)]"""
+    """返回 [(t, joint_deg, omega_joint, torque_joint, dt, omega_inertial)]"""
     samples = []
     t = 0.0
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
@@ -51,22 +51,25 @@ def parse_log(path, start, torque_key):
             if idx < start:
                 continue
             line = ANSI.sub("", line)
-            if "joint=" not in line or "mpos=" not in line or "omega=" not in line:
-                continue
             fields = {}
             for key, value in FIELD.findall(line):
                 try:
                     fields[key] = float(value)
                 except ValueError:
                     continue
-            key = torque_key if torque_key in fields else "torque"
-            if not all(k in fields for k in ("joint", "omega", key, "dt")):
-                continue
-            dt = fields["dt"]
+            dt = fields.get("dt", 0.0)
             if dt <= 0.0 or dt > 0.05:
                 continue
-            t += dt
-            samples.append((t, fields["joint"], -fields["omega"], -fields[key], dt))
+            if all(k in fields for k in ("sm_j", "sm_w", "sm_tau")):
+                t += dt
+                omega_inertial = fields["sm_w"] + fields.get("big_w", 0.0)
+                samples.append((t, fields["sm_j"], fields["sm_w"], fields["sm_tau"], dt, omega_inertial))
+                continue
+            if "joint=" in line and "mpos=" in line and "omega=" in line:
+                key = torque_key if torque_key in fields else "torque"
+                if all(k in fields for k in ("joint", "omega", key)):
+                    t += dt
+                    samples.append((t, fields["joint"], -fields["omega"], -fields[key], dt, -fields["omega"]))
     return samples
 
 
@@ -124,8 +127,8 @@ def build_windows(samples, win_sec, torque_limit, omega_dead):
         total_t = 0.0
 
         for k in range(1, len(seg)):
-            _, _, w0, tau0, _ = seg[k - 1]
-            _, _, w1, tau1, dt = seg[k]
+            _, _, w0, tau0, _, _ = seg[k - 1]
+            _, _, w1, tau1, dt, _ = seg[k]
             int_tau += 0.5 * (tau0 + tau1) * dt
             int_omega += 0.5 * (w0 + w1) * dt
             w_mid = 0.5 * (w0 + w1)
@@ -133,7 +136,7 @@ def build_windows(samples, win_sec, torque_limit, omega_dead):
             int_sgn += sgn * dt
             total_t += dt
 
-        delta_w = seg[-1][2] - seg[0][2]
+        delta_w = seg[-1][5] - seg[0][5]   # 惯性系角速度变化 Δ(sm_w + big_w)
         if total_t > 0.1:
             rows.append([delta_w, int_omega, int_sgn, total_t])
             targets.append(int_tau)

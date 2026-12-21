@@ -147,14 +147,21 @@ fi
 
 DBG_LINES=$(tail -n "+${MARK}" "$LOG" 2>/dev/null | grep -c "now=" || true)
 if [[ "$DRY" -eq 0 && "${DBG_LINES:-0}" -lt 100 ]]; then
-    echo "!! 本次激励后 $LOG 里只有 ${DBG_LINES} 行 DBG（now=）："
-    echo "   ①程序要用  ./cmd/build/dust run 2>&1 | tee $LOG  起，且 --log 指同一个文件"
+    echo "!! 本次激励后 $LOG 里只有 ${DBG_LINES} 行 DBG（now=），样本不足，跳过自动拟合："
+    echo "   ①确认 dust run 已启动且云台已使能"
     echo "   ②确认只有一个实例在跑（pgrep -a dust_app）"
 fi
 
 STATE=/tmp/gimbal_identify_state                       # 本次激励的日志与起始行号，fit 直接读
-printf 'log=%s\nfrom=%s\nstream=%s\n' "$LOG" "$MARK" "$STREAM" > "$STATE"
-
-echo
-echo "拟合（不用带参数，自动读 $STATE）："
-echo "  python3 ./scripts/gimbal_identify_fit.py"
+FIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gimbal_identify_fit.py"
+if [[ "$DRY" -eq 0 ]]; then
+    printf 'log=%s\nfrom=%s\nstream=%s\n' "$LOG" "$MARK" "$STREAM" > "$STATE"
+    if [[ "${DBG_LINES:-0}" -ge 100 ]]; then
+        echo
+        echo "激励采集完成，开始自动拟合..."
+        python3 "$FIT" --window 50 --align 0 --fit-gravity
+    fi
+else
+    echo
+    echo "dry-run 结束（正式运行后将自动执行: python3 $FIT --window 50 --align 0 --fit-gravity）"
+fi

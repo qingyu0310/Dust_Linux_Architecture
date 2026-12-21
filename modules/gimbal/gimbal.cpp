@@ -77,8 +77,14 @@ void GimbalManager::SetTarget(Slot slot, float rad)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
 
-    if (slot == Slot::BigYaw || slot == Slot::SmallYaw)
+    if (slot == Slot::BigYaw)
     {
+        target_big_yaw_ = rad;
+        yaw_coop_.SetWorldTarget(rad);
+    }
+    else if (slot == Slot::SmallYaw)
+    {
+        target_small_yaw_ = rad;
         yaw_coop_.SetWorldTarget(rad);
     }
     else if (slot == Slot::UpPitch)
@@ -251,7 +257,75 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 
     if (shell_cmd == 2)
     {
+        if (solo_small_yaw_active_)
+        {
+            solo_small_yaw_active_ = false;
+            small_yaw_.Reset();
+        }
+        if (solo_big_yaw_active_)
+        {
+            solo_big_yaw_active_ = false;
+            big_yaw_.Reset();
+            small_yaw_.Reset();
+        }
         StepSmallYawCalib(big_raw, small_raw, big_joint, small_joint, dt, out);
+    }
+    else if (shell_cmd == 3)
+    {
+        if (calib_phase_ != CalibPhase::Idle)
+        {
+            calib_phase_ = CalibPhase::Idle;
+            small_yaw_.Reset();
+        }
+        if (solo_big_yaw_active_)
+        {
+            solo_big_yaw_active_ = false;
+            big_yaw_.Reset();
+            small_yaw_.Reset();
+        }
+        if (!solo_small_yaw_active_)
+        {
+            solo_big_lock_         = big_joint.position;
+            solo_small_yaw_active_ = true;
+            {
+                std::lock_guard<std::mutex> lock(control_mutex_);
+                target_small_yaw_ = small_joint.position;
+            }
+            target_small_yaw = small_joint.position;
+            small_yaw_.Reset();
+        }
+
+        // 锁死大 yaw 在当前关节角，小 yaw 脱开 YawCoop 直接按关节角闭环（纯单轴辨识）
+        out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, solo_big_lock_, big_joint.omega, 0.0f, 0.0f }, dt);
+        out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ small_joint.position, target_small_yaw, small_joint.omega, dither_small_yaw }, dt);
+    }
+    else if (shell_cmd == 4)
+    {
+        if (calib_phase_ != CalibPhase::Idle)
+        {
+            calib_phase_ = CalibPhase::Idle;
+            small_yaw_.Reset();
+        }
+        if (solo_small_yaw_active_)
+        {
+            solo_small_yaw_active_ = false;
+            small_yaw_.Reset();
+        }
+        if (!solo_big_yaw_active_)
+        {
+            solo_big_yaw_active_ = true;
+            {
+                std::lock_guard<std::mutex> lock(control_mutex_);
+                target_big_yaw_ = big_joint.position;
+            }
+            target_big_yaw = big_joint.position;
+            big_yaw_.Reset();
+            small_yaw_.Reset();
+        }
+
+        // 锁死小 yaw 在 0°，大 yaw 脱开 YawCoop 直接按关节角闭环（纯单轴辨识）
+        out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ small_joint.position, 0.0f, small_joint.omega, 0.0f }, dt);
+        out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, target_big_yaw, big_joint.omega, 0.0f, dither_big_yaw }, dt);
     }
     else
     {
@@ -259,7 +333,20 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         {
             calib_phase_ = CalibPhase::Idle;
             small_yaw_.Reset();
-            yaw_coop_.Reset();
+            yaw_coop_.Init(big_joint.position, world_yaw);
+        }
+        if (solo_small_yaw_active_)
+        {
+            solo_small_yaw_active_ = false;
+            small_yaw_.Reset();
+            yaw_coop_.Init(big_joint.position, world_yaw);
+        }
+        if (solo_big_yaw_active_)
+        {
+            solo_big_yaw_active_ = false;
+            big_yaw_.Reset();
+            small_yaw_.Reset();
+            yaw_coop_.Init(big_joint.position, world_yaw);
         }
 
         if (!yaw_coop_.Ready())
@@ -270,11 +357,11 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         yaw_coop_.Update(feedback.remote.axis[2], world_yaw, big_joint.position, small_joint.position, down_joint.position, dt, big_target, small_target, world_target);
 
         out.torque[small_yaw] = small_yaw_.Step(small_raw, SmallYawInput{ world_yaw, world_target, world_omega, dither_small_yaw }, dt);
-        out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, big_target, big_joint.omega, 0.0f, dither_big_yaw }, dt);
+        out.torque[big_yaw]   = big_yaw_.Step(big_raw, BigYawInput{ big_joint.position, big_target, big_joint.omega, out.torque[small_yaw], dither_big_yaw }, dt);
     }
 
     out.torque[down] 	  = pitch_down_.Step(ToMotor(feedback.motor[down]), PitchDownInput{ target_down, dither_down }, dt);
-    out.torque[up]   	  = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, target_up }, dt);
+    out.torque[up]   	  = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, -attitude.gyro[1], target_up }, dt);
     out.down_pitch_done   = pitch_down_.Reached(down_joint, target_down);
 
     // 最终发送力矩保护：非有限值 / 严格超限立即锁 0；正常满幅饱和连续超过 200 拍（200 ms）锁 0
@@ -325,7 +412,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     out.cmd = topic::gimbal::Cmd::Normal;
 
     DUST_LOG_DBG("gimbal_yaw",
-                 "world_tgt=%.2f imu_yaw=%.2f big_j=%.2f big_w=%.2f big_tau=%.2f sm_j=%.2f sm_w=%.2f sm_tau=%.2f",
+                 "world_tgt=%.2f imu_yaw=%.2f big_j=%.2f big_w=%.2f big_tau=%.2f sm_j=%.2f sm_w=%.2f sm_tau=%.2f dt=%.3f",
                  static_cast<double>(world_target * kRadToDeg),
                  static_cast<double>(world_yaw * kRadToDeg),
                  static_cast<double>(big_joint.position * kRadToDeg),
@@ -333,7 +420,8 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
                  static_cast<double>(big_yaw_.ToDrive(out.torque[big_yaw])),
                  static_cast<double>(small_joint.position * kRadToDeg),
                  static_cast<double>(small_joint.omega),
-                 static_cast<double>(small_yaw_.ToDrive(out.torque[small_yaw])));
+                 static_cast<double>(small_yaw_.ToDrive(out.torque[small_yaw])),
+                 static_cast<double>(dt));
 
     DUST_LOG_DBG("gimbal_pitch_down",
                  "target=%.2f now=%.2f omega=%.3f torque=%.2f dt=%.3f",
@@ -373,9 +461,11 @@ motor::Feedback GimbalManager::ToMotor(const topic::ecat_rx_pdo::GimbalFeedback&
 void GimbalManager::ResetAll()
 {
     yaw_coop_.Reset();
-    calib_phase_       = CalibPhase::Idle;
-    calib_timer_       = 0.0f;
-    calib_stall_timer_ = 0.0f;
+    calib_phase_           = CalibPhase::Idle;
+    calib_timer_           = 0.0f;
+    calib_stall_timer_     = 0.0f;
+    solo_small_yaw_active_ = false;
+    solo_big_yaw_active_   = false;
     ForEach([](auto& axis) { axis.Reset(); });
     for (uint8_t i = 0; i < kSlotCount; ++i)
     {
@@ -389,10 +479,10 @@ void GimbalManager::ResetAll()
 void GimbalManager::StepSmallYawCalib(const motor::Feedback& big_raw, const motor::Feedback& small_raw, const motor::Joint& big_joint, const motor::Joint& small_joint, float dt, Output& out)
 {
     static constexpr float kCalibSweepRate = 1.00f;              // LQR 目标角慢速递增速率 rad/s（约 57°/s）
-    static constexpr float kCalibMaxLead   = 0.25f;              // 目标相对实测最大超前 rad（防顶死后积分拉大）
-    static constexpr float kCalibLqrK1     = 6.00f;              // 与 SmallYaw LQR K[0] 一致
-    static constexpr float kCalibLqrK2     = 0.39f;              // 与 SmallYaw LQR K[1] 一致
-    static constexpr float kCalibTorqueMax = 1.10f;              // 寻位最大推力 N·m
+    static constexpr float kCalibMaxLead   = 0.50f;              // 目标相对实测最大超前 rad（确保顶死时能打满寻位力矩）
+    static constexpr float kCalibLqrK1     = 8.00f;              // 与 SmallYaw LQR K[0] 一致
+    static constexpr float kCalibLqrK2     = 0.45f;              // 与 SmallYaw LQR K[1] 一致
+    static constexpr float kCalibTorqueMax = 3.00f;              // 寻位最大推力 N·m
     static constexpr float kStallOmega     = 0.05f;              // 顶死判据 rad/s
     static constexpr float kMinSeekTime    = 0.80f;              // 最短推动时间 s（满此时间后才开始统计顶死）
     static constexpr float kStallConfirm   = 0.60f;              // 连续顶死确认时间 s

@@ -34,10 +34,17 @@ LOG_DEFAULT = "/tmp/dust.log"
 def send(sock_path, lines):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2.0)
             sock.connect(sock_path)
+            sock.sendall(b"req small_yaw_vib\n")
+            ack = sock.recv(1024).decode(errors="replace").strip()
+            if not ack.startswith("OK"):
+                raise RuntimeError(f"IPC 准入被拒绝: {ack}")
             for line in lines:
                 sock.sendall((line + "\n").encode())
-    except OSError as error:
+                time.sleep(0.01)
+            sock.sendall(b"bye\n")
+    except (OSError, RuntimeError) as error:
         print(f"!! 连不上 {sock_path}：{error}", file=sys.stderr)
         raise SystemExit(1)
 
@@ -57,26 +64,32 @@ def parse_log(path, start):
             if idx < start:
                 continue
             line = ANSI.sub("", line)
-            if "joint=" not in line or "mpos=" not in line or "omega=" not in line:
-                continue
             fields = {}
             for key, value in FIELD.findall(line):
                 try:
                     fields[key] = float(value)
                 except ValueError:
                     continue
-            if not all(k in fields for k in ("joint", "omega", "torque", "dt")):
-                continue
-            dt = fields["dt"]
+            dt = fields.get("dt", 0.0)
             if dt <= 0.0 or dt > 0.05:
                 continue
-            samples.append({
-                "joint": fields["joint"],
-                "omega": -fields["omega"],
-                "torque": -fields["torque"],
-                "tau_out": -fields["tau_out"] if "tau_out" in fields else None,
-                "dt": dt,
-            })
+            if all(k in fields for k in ("sm_j", "sm_w", "sm_tau")):
+                samples.append({
+                    "joint": fields["sm_j"],
+                    "omega": fields["sm_w"],
+                    "torque": fields["sm_tau"],
+                    "tau_out": None,
+                    "dt": dt,
+                })
+                continue
+            if "joint=" in line and "mpos=" in line and "omega=" in line and all(k in fields for k in ("joint", "omega", "torque")):
+                samples.append({
+                    "joint": fields["joint"],
+                    "omega": -fields["omega"],
+                    "torque": -fields["torque"],
+                    "tau_out": -fields["tau_out"] if "tau_out" in fields else None,
+                    "dt": dt,
+                })
     return samples
 
 
@@ -114,11 +127,11 @@ def pearson(a, b):
 
 def main():
     parser = argparse.ArgumentParser(description="小 yaw 震动原因诊断")
-    parser.add_argument("--target", type=float, default=0.0, help="保持目标角（度）")
+    parser.add_argument("--target", type=float, default=None, help="可选：先设置目标角（度），默认保持当前位置不动")
     parser.add_argument("--dur", type=float, default=5.0, help="采集时长 s")
-    parser.add_argument("--c", type=float, default=0.335, help="当前 fric_coulomb N·m")
-    parser.add_argument("--ws", type=float, default=0.1, help="当前 fric_smooth rad/s")
-    parser.add_argument("--kd", type=float, default=0.2, help="当前 kd")
+    parser.add_argument("--c", type=float, default=0.30, help="当前 fric_coulomb N·m")
+    parser.add_argument("--ws", type=float, default=0.80, help="当前 fric_smooth rad/s")
+    parser.add_argument("--kd", type=float, default=0.95, help="当前 kd")
     parser.add_argument("-p", "--sock", default=SOCK_DEFAULT, help="套接字路径")
     parser.add_argument("-l", "--log", default=LOG_DEFAULT, help="日志路径")
     parser.add_argument("--analyze-only", action="store_true", help="只分析已有日志")
@@ -135,17 +148,18 @@ def main():
         if not os.path.isfile(args.log):
             print(f"找不到日志 {args.log}", file=sys.stderr)
             return 1
-        send(args.sock, [
-            f"var set gimbal_target_small_yaw {args.target:.2f}",
-            "log on gimbal_small_yaw",
-        ])
+        cmds = ["log on gimbal_yaw"]
+        if args.target is not None:
+            cmds.insert(0, f"var set gimbal_target_small_yaw {args.target:.2f}")
+        send(args.sock, cmds)
         time.sleep(0.2)
         start_line = line_count(args.log) + 1
-        print(f"开始采集 {args.dur:.1f}s（目标 {args.target:.1f}°，日志第 {start_line} 行起）…")
+        tgt_desc = f"{args.target:.1f}°" if args.target is not None else "保持当前位置"
+        print(f"开始采集 {args.dur:.1f}s（目标 {tgt_desc}，日志第 {start_line} 行起）…")
         try:
             time.sleep(args.dur)
         finally:
-            send(args.sock, ["log off gimbal_small_yaw"])
+            send(args.sock, ["log off gimbal_yaw"])
             print("日志流已关")
 
     samples = parse_log(args.log, start_line)

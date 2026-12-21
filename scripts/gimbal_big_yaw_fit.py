@@ -45,22 +45,25 @@ def parse_log(path, start, torque_key):
             if idx < start:
                 continue
             line = ANSI.sub("", line)
-            if "big_joint=" not in line or "omega=" not in line:
-                continue
             fields = {}
             for key, value in FIELD.findall(line):
                 try:
                     fields[key] = float(value)
                 except ValueError:
                     continue
-            key = torque_key if torque_key in fields else "torque"
-            if not all(k in fields for k in ("big_joint", "omega", key, "dt")):
-                continue
-            dt = fields["dt"]
+            dt = fields.get("dt", 0.0)
             if dt <= 0.0 or dt > 0.05:
                 continue
-            t += dt
-            samples.append((t, fields["big_joint"], -fields["omega"], -fields[key], dt))
+            if all(k in fields for k in ("big_j", "big_w", "big_tau")):
+                t += dt
+                # gimbal.cpp 日志里 big_tau 调用了两次 ToDrive（-1 × -1 = +1），已是关节系力矩
+                samples.append((t, fields["big_j"], fields["big_w"], fields["big_tau"], dt))
+                continue
+            if "big_joint=" in line and "omega=" in line:
+                key = torque_key if torque_key in fields else "torque"
+                if all(k in fields for k in ("big_joint", "omega", key)):
+                    t += dt
+                    samples.append((t, fields["big_joint"], -fields["omega"], -fields[key], dt))
     return samples
 
 

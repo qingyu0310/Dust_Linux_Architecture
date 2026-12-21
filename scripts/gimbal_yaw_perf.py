@@ -35,10 +35,17 @@ def wrap_deg(deg):
 def send(sock_path, lines):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2.0)
             sock.connect(sock_path)
+            sock.sendall(b"req yaw_perf\n")
+            ack = sock.recv(1024).decode(errors="replace").strip()
+            if not ack.startswith("OK"):
+                raise RuntimeError(f"IPC 准入被拒绝: {ack}")
             for line in lines:
                 sock.sendall((line + "\n").encode())
-    except OSError as error:
+                time.sleep(0.01)
+            sock.sendall(b"bye\n")
+    except (OSError, RuntimeError) as error:
         print(f"!! 连不上 {sock_path}：{error}", file=sys.stderr)
         raise SystemExit(1)
 

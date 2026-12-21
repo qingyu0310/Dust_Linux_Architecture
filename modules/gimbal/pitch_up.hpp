@@ -15,8 +15,8 @@
  *   LQR（alg::lqr::Lqr<2,1>）按 K=[角度项, 角速度项] 出力，再减去 ẑ₃/b0
  *
  * 三条写死的约定：
- *   1. **不再叠加外层重力前馈** —— ESO 的 ẑ₃ 已含重力，叠了会双补偿；
- *   2. ESO 的输入是上一拍限幅后的力矩，不是 LQR 原始输出；
+ *   1. 显式叠加重力与摩擦（库仑+粘性）前馈，ESO 的 ẑ₃ 只负责补偿残余扰动；
+ *   2. ESO 的输入是上一拍限幅后扣除显式前馈的力矩（torque - (gravity + fric)），从而只估计残余扰动；
  *   3. Reset() 连 ESO 状态一起清。
  *
  * 安装方向/零位由父类处理；本轴方向与关节系一致、零位为 0。
@@ -40,8 +40,9 @@ namespace modules::gimbal
  */
 struct PitchUpInput
 {
-    float imu_pitch = 0.0f;   // 当前俯仰角 rad
-    float target    = 0.0f;   // 目标俯仰角 rad
+    float imu_pitch   = 0.0f;   // 当前俯仰角 rad
+    float pitch_omega = 0.0f;   // 俯仰角速度 rad/s（IMU -gyro_y，无电机 4 帧 ZOH 延时）
+    float target      = 0.0f;   // 目标俯仰角 rad
 };
 
 /**
@@ -64,6 +65,11 @@ public:
         float speed_thresh;               // 零速判据 rad/s：|ω| 低于它视为停住（冻结 ESO）
         float deadband;                   // 角度误差死区 rad：进死区不出力，吞掉残余静摩擦
         float freeze_div;                 // 停住时 ESO 降频倍数：每 N 拍更新一次
+        float gravity_cos  = 0.0f;        // 重力前馈 cos(θ) 系数 N·m
+        float gravity_sin  = 0.0f;        // 重力前馈 sin(θ) 系数 N·m
+        float fric_coulomb = 0.0f;        // 库仑摩擦前馈 N·m
+        float fric_viscous = 0.0f;        // 粘性摩擦前馈 N·m/(rad/s)
+        float fric_smooth  = 0.5f;        // 库仑摩擦平滑速度尺度 rad/s
     };
 
     void Init(const Config& config)
@@ -82,7 +88,7 @@ public:
     void OnReset()
     {
         eso_.Reset();          		// 清 z1..z3：重新使能时不让旧扰动直接打进力矩
-        last_torque_      = 0.0f;
+        last_eso_u_       = 0.0f;
         last_error_       = 0.0f;
         last_disturbance_ = 0.0f;
         standstill_div_   = 0.0f;
@@ -97,6 +103,7 @@ public:
      */
     float OnCompute(const motor::Joint& joint, const PitchUpInput& in, float dt)
     {
+        (void)joint;
         const float now = in.imu_pitch;
 
         // ESO：dt 在首次调用时按实测值固定（Eso 的 dt 是 Init 参数，之后不再变）
@@ -106,14 +113,15 @@ public:
             eso_ready_ = true;
         }
 
-        // 停住时 ESO 降频：ω 在量化台阶附近时每拍更新会把摩擦翻转当扰动来回估
-        const bool standstill = std::fabs(joint.omega) < config_.speed_thresh;
+        // 停住时 ESO 降频：使用无延时的 IMU 俯仰角速度判据
+        const float omega      = in.pitch_omega;
+        const bool  standstill = std::fabs(omega) < config_.speed_thresh;
 
         float disturbance = 0.0f;
         if (!standstill || ++standstill_div_ >= config_.freeze_div)
         {
             standstill_div_ = 0.0f;
-            disturbance = eso_.Update(now, last_torque_);
+            disturbance = eso_.Update(now, last_eso_u_);
         }
         else
         {
@@ -128,9 +136,13 @@ public:
         }
 
         alg::lqr::Lqr<2, 1>::State state;
-        state << error, joint.omega;
+        state << error, omega;
 
-        float torque = lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0;
+        const float gravity = config_.gravity_cos * std::cos(now) + config_.gravity_sin * std::sin(now);
+        const float fric    = ((config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(omega / config_.fric_smooth) : 0.0f) + config_.fric_viscous * omega;
+        const float ff      = gravity + fric;
+
+        float torque = lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff;
         torque = Clamp(torque);
 
         // 压在限位上还往外推：本拍不出力并清环（含 ESO）
@@ -141,7 +153,7 @@ public:
             return 0.0f;
         }
 
-        last_torque_      = torque;
+        last_eso_u_       = torque - ff;
         last_error_       = error;
         last_disturbance_ = disturbance;
 
@@ -155,7 +167,7 @@ private:
     Config                config_ {};           // 静态配置，Init 后不变
     alg::lqr::Lqr<2, 1>   lqr_ {};              // 反馈增益（离线整定）
     alg::observer::Eso<3> eso_ {};              // 三阶 LESO：θ / θ̇ / 总扰动
-    float                 last_torque_      = 0.0f;  // ESO 用的上一拍实际力矩
+    float                 last_eso_u_       = 0.0f;  // ESO 用的上一拍扣除显式前馈后的实际力矩
     float                 last_error_       = 0.0f;  // 本拍角度误差（诊断）
     float                 last_disturbance_ = 0.0f;  // 本拍 ESO 扰动估计（诊断）
     bool                  eso_ready_        = false; // ESO 是否已按实测 dt 初始化

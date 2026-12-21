@@ -346,6 +346,7 @@ public:
         float freeze_div    = 1.0f;          // 停住时 ESO 降频倍数
         float fric_coulomb  = 0.0f;          // 零延时库仑摩擦前馈 N·m
         float fric_smooth   = 0.8f;          // 摩擦平滑速度尺度 rad/s
+        float ff_vel        = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
     };
 
     void Init(const Config& config)
@@ -406,11 +407,29 @@ public:
         alg::lqr::Lqr<2, 1>::State state;
         state << error, in.world_omega;
 
+        if (!target_ready_)
+        {
+            prev_target_    = in.target;
+            lpf_target_vel_ = 0.0f;
+            target_ready_   = true;
+        }
+        float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - prev_target_) / dt : 0.0f;
+        raw_target_vel       = std::clamp(raw_target_vel, -8.0f, 8.0f);
+        prev_target_         = in.target;
+
+        if (dt > 0.0f)
+        {
+            const float rc    = 1.0f / (6.283185307179586f * 20.0f);
+            const float alpha = dt / (rc + dt);
+            lpf_target_vel_ += alpha * (raw_target_vel - lpf_target_vel_);
+        }
+
+        const float ff   = config_.ff_vel * lpf_target_vel_;
         const float fric = (config_.fric_smooth > 0.0f)
                          ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth)
                          : 0.0f;
 
-        const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + fric + in.dither);
+        const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
 
         if (PushingOutOfLimit(joint.position, torque, config_.position_min, config_.position_max))
         {
@@ -428,8 +447,11 @@ public:
         eso_.Reset();
         pos_ready_      = false;
         eso_ready_      = false;
+        target_ready_   = false;
         last_torque_    = 0.0f;
         standstill_div_ = 0.0f;
+        prev_target_    = 0.0f;
+        lpf_target_vel_ = 0.0f;
     }
 
 private:
@@ -445,8 +467,11 @@ private:
     float                 unwrapped_      = 0.0f;
     float                 last_torque_    = 0.0f;
     float                 standstill_div_ = 0.0f;
+    float                 prev_target_    = 0.0f;
+    float                 lpf_target_vel_ = 0.0f;
     bool                  pos_ready_      = false;
     bool                  eso_ready_      = false;
+    bool                  target_ready_   = false;
 };
 
 } // namespace modules::gimbal

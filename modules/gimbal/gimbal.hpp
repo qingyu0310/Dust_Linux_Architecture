@@ -212,7 +212,7 @@ private:
     PitchDown pitch_down_ {};   // 下 pitch
 
     mutable std::mutex control_mutex_;         // 保护下面几个 shell 可写量
-    uint8_t    shell_cmd_         = 0;         // 0=正常 1=失能 2=小 yaw 自动碰限位标定零点
+    uint8_t    shell_cmd_         = 0;         // 0=正常 1=失能 2=小 yaw 自动碰限位标定零点 3=锁大 yaw 单测小 yaw 4=锁小 yaw 单测大 yaw
     bool       over_torque_latch_ = false;     // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
     uint16_t   sat_frames_[kSlotCount] {};     // 各轴连续满幅饱和拍数
 
@@ -223,6 +223,10 @@ private:
     float      calib_stall_timer_ = 0.0f;      // 顶住限位零速保持计时 s
     float      calib_pos_raw_     = 0.0f;      // 正限位原始电机角 rad
     float      calib_neg_raw_     = 0.0f;      // 负限位原始电机角 rad
+
+    bool       solo_small_yaw_active_ = false; // 是否处于锁大 yaw 单测小 yaw 模式
+    float      solo_big_lock_         = 0.0f;  // 单测小 yaw 期间锁定的大 yaw 关节角 rad
+    bool       solo_big_yaw_active_   = false; // 是否处于锁小 yaw 单测大 yaw 模式
 
     float      target_big_yaw_    = 0.0f;      // 大 yaw 目标 rad
     float      target_small_yaw_  = 0.0f;      // 小 yaw 目标 rad

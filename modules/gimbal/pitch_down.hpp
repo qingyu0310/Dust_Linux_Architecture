@@ -99,8 +99,7 @@ public:
         const float reference = curve_.Update(in.target, joint.position, dt);
         const float error     = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(joint.position - reference)));
 
-        const float gravity = config_.gravity_cos * std::cos(joint.position)
-                            + config_.gravity_sin * std::sin(joint.position);
+        const float gravity = config_.gravity_cos * std::cos(joint.position) + config_.gravity_sin * std::sin(joint.position);
 
         float torque = pid_.Calc(0.0f, error, dt) - config_.kd * joint.omega + gravity + in.dither;
         torque = Clamp(torque);
