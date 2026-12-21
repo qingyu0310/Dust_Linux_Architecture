@@ -51,7 +51,7 @@ constexpr modules::gimbal::BigYaw::Config kBigYawConfig
 constexpr modules::gimbal::SmallYaw::Config kSmallYawConfig
 {
     { "small_yaw", 1.0f,  1.77f * kDegToRad, 7.0f },
-    { 13.00f, 0.70f },                                           // LQR K=[角度项, 角速度项]（ζ≈0.71 压低阶跃超调，仍避开 13 Hz 共振）
+    { 13.00f, 0.70f },                                          // LQR K=[角度项, 角速度项]（ζ≈0.71 压低阶跃超调，仍避开 13 Hz 共振）
      8.0f,                                                      // eso_bandwidth（8 rad/s：b0=54.13 已准，温和消静差不激 13 Hz）
      54.127f,                                                   // eso_b0 = 1 / 0.018475
     -45.0f * kDegToRad,

@@ -98,10 +98,12 @@ struct PdoInputs
     FeedbackHeader    header;                            // 偏移 +0
     RemoteFeedback    remote;                            // 偏移 +16
     ImuFeedback       imu;                               // 偏移 +45
+	
     DjiMotorFeedback  motor_feedback[kDjiMotorCount];    // 偏移 +77，槽 0–3 对应 CAN1 0x201–0x204
     DjiMotorFeedback  friction_feedback[kFrictionCount]; // 偏移 +113，槽 0–1 对应 CAN3 0x201–0x202
     DjiMotorFeedback  feeder_feedback;                   // 偏移 +131，CAN0 C610 0x204
     GimbalFeedback    gimbal_feedback[kGimbalCount];     // 偏移 +140
+
     uint32_t          fw_version;                        // 偏移 +192：(dirty<<24)|(major<<16)|(minor<<8)|patch
     uint32_t          git_hash;                          // 偏移 +196：Git 8 位短 hash
     FlashSource       flash_source;                      // 偏移 +200：固件来源（0=Unknown, 1=Ota, 2=Manual）

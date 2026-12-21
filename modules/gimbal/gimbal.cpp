@@ -460,16 +460,18 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     out.torque[up]   	  = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, -attitude.gyro[1], target_up }, dt);
     out.down_pitch_done   = pitch_down_.Reached(down_joint, (lift_cmd != 0) ? (45.0f * kDegToRad) : 0.0f);
 
-    // 最终发送力矩保护：非有限值 / 严格超限立即锁 0；正常满幅饱和连续超过 200 拍（200 ms）锁 0
-    static constexpr uint16_t kSatFramesLimit = 200;
+    // 最终发送力矩保护：非有限值 / 超过 1.5 倍限幅立即锁 0；满幅饱和连续超过 2000 拍（2.0 s）锁 0
+    static constexpr uint16_t kSatFramesLimit   = 2000;
+    static constexpr float    kOverTorqueFactor = 1.5f;
 
     for (uint8_t i = 0; i < kSlotCount; ++i)
     {
         float max_torque = 0.0f;
         VisitAxis(i, [&](auto& axis) { max_torque = axis.MaxTorque(); return true; });
 
-        const float tau     = out.torque[i];
-        const float abs_tau = std::fabs(tau);
+        const float tau        = out.torque[i];
+        const float abs_tau    = std::fabs(tau);
+        const float trip_limit = kOverTorqueFactor * max_torque;
 
         if (max_torque > 0.0f && abs_tau >= max_torque - 1e-3f)
         {
@@ -483,7 +485,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
             sat_frames_[i] = 0;
         }
 
-        const bool hard_over = !std::isfinite(tau) || (max_torque > 0.0f && abs_tau > max_torque + 0.01f);
+        const bool hard_over = !std::isfinite(tau) || (max_torque > 0.0f && abs_tau > trip_limit);
         const bool sat_trip  = (sat_frames_[i] >= kSatFramesLimit);
 
         if (hard_over || sat_trip)
