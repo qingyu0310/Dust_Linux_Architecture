@@ -14,6 +14,7 @@
 #include "topic/friction/friction.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include "topic/imu/imu.hpp"
+#include "project/thread/vision/trd_vision.hpp"
 #include <cstring>
 
 namespace thread::ethercat::app
@@ -26,6 +27,7 @@ static Subscriber<gimbal::Command>   gimbal_sub_    {gimbal::sub_};  	// 云台�
 static Subscriber<friction::Command> friction_sub_  {friction::sub_};   // 摩擦轮命令订阅者
 static bool entered_       = false;          									// 是否已打印进入 APP 提示
 static bool reset_to_boot_ = false;          									// 检测到新固件，正请求下位机软复位回 Bootloader
+static uint32_t vision_div_ = 0;                                                // 1 kHz -> 500 Hz 分频计数
 
 /**
  * @brief 重置 APP 会话状态（断链重建或切回 Bootloader 时调用）
@@ -187,6 +189,11 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
         }
 
         topic::imu::pub_.Publish(raw);  // 原始量交给 IMU 线程，ecat 不做解算
+    }
+
+    if ((++vision_div_ & 1u) == 0u)
+    {
+        thread::vision::PublishFromEcat(inputs.imu, inputs.gimbal_feedback);
     }
 
     const auto& header       = inputs.header;

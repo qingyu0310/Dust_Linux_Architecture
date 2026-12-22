@@ -19,6 +19,7 @@
 #include "log.hpp"
 #include "thread.hpp"
 #include "topic/channel.hpp"
+#include "topic/vision/vision.hpp"
 #include "trd_gimbal.hpp"
 #include "var.hpp"
 
@@ -32,6 +33,8 @@ static init::Thread  thread_ {};   // 周期线程
 
 static topic::Subscriber<topic::gimbal::Feedback> feedback_sub_ {topic::gimbal::pub_};   // 云台反馈
 static topic::Subscriber<topic::imu::Attitude>    attitude_sub_ {topic::imu::sub_};      // 姿态解算
+static topic::Subscriber<topic::vision::Command>  vision_sub_   {topic::vision::sub_};   // 视觉/shell 接管命令
+static uint32_t                                   last_vision_seq_ = 0;
 
 constexpr float kBigYawTargetDeg      = 0.0f;    				// 大 yaw 初始目标（度）
 constexpr float kSmallYawTargetDeg    = 0.0f;    				// 小 yaw 初始目标（度）
@@ -124,6 +127,24 @@ static init::Thread::TaskResult Task(void* context)
     if (attitude_sub_.TakeLatest(attitude) == topic::Take::Ok)
     {
         attitude_cache_ = attitude;   // 新鲜度在这里判断，管理类只拿最新一帧
+    }
+
+    topic::vision::Command vcmd {};
+    if (vision_sub_.TakeLatest(vcmd) == topic::Take::Ok && vcmd.mode != 0 && vcmd.seq != last_vision_seq_)
+    {
+        last_vision_seq_ = vcmd.seq;
+
+        const float new_yaw = attitude_cache_.YawRad() + vcmd.yaw;
+        const auto& up_cfg  = kPitchUpConfig.motor;
+        const float cur_up  = up_cfg.direction * feedback_cache_.motor[static_cast<uint8_t>(Slot::UpPitch)].position - up_cfg.zero_offset;
+        const float new_up  = cur_up + vcmd.pitch;
+
+        gimbal_.SetTarget(Slot::BigYaw, new_yaw);
+        gimbal_.SetTarget(Slot::UpPitch, new_up);
+
+        std::lock_guard<std::mutex> lock(var_mutex_);
+        target_big_yaw_deg_ = new_yaw / kDegToRad;
+        target_up_deg_      = new_up / kDegToRad;
     }
 
     GimbalManager::Output out {};

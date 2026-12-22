@@ -19,6 +19,7 @@
 #include "log.hpp"
 #include "thread.hpp"
 #include "topic/friction/friction.hpp"
+#include "topic/vision/vision.hpp"
 #include "var.hpp"
 
 namespace thread::friction
@@ -30,10 +31,15 @@ using namespace topic::friction;
 constexpr float kAmpToRaw       = 16384.0f / 20.0f;   // C620 电流换算：20 A ↔ 16384 raw
 constexpr float kFeederAmpToRaw = 10000.0f / 10.0f;   // C610 电流换算：10 A ↔ 10000 raw
 
-static FrictionParams      params_ {};              // 发射机构运行时参数（friction.yaml）
+static FrictionParams      params_ {};                                   // 发射机构运行时参数（friction.yaml）
 
-static init::Thread         thread_ {};              					// 发射机构 1 kHz 周期线程
+static init::Thread         thread_ {};              					 // 发射机构 1 kHz 周期线程
+
 static Subscriber<Feedback> feedback_sub_ {pub_};    			// 反馈订阅者（遥控 + 摩擦轮 + 拨弹盘）
+static Subscriber<topic::vision::Command> vision_sub_ {topic::vision::sub_};
+
+static float                vision_feeder_omega_ = 15.0f;               // 视觉接管拨弹目标转速 (rad/s)
+static bool                 vision_feeding_      = false;
 static alg::pid::Pid        pid_[kMotorSlots] {};    					// 两路摩擦轮速度环 PI
 static alg::pid::Pid        feeder_pid_ {};          					// 拨弹盘速度环 PI
 
@@ -44,7 +50,7 @@ static int16_t              shell_cur0_          = 0;      				// 摩擦轮槽 0
 static int16_t              shell_cur1_          = 0;      				// 摩擦轮槽 1 开环电流（shell 镜像，raw）
 static int16_t              shell_feeder_cur_    = 0;      				// 拨弹盘开环电流（shell 镜像，raw）
 
-static std::atomic<float>   target_omega_  {0.0f};   					// 摩擦轮目标轮速 rad/s（0=停转零电流）
+static std::atomic<float>   target_omega_  {0.0f};   				    // 摩擦轮目标轮速 rad/s（0=停转零电流）
 static std::atomic<float>   feeder_target_ {0.0f};   					// 拨弹盘目标转速 rad/s（减速后输出轴）
 static std::atomic<int16_t> cur_ov_[kMotorSlots] {}; 					 // 摩擦轮开环电流覆盖 raw
 static std::atomic<int16_t> feeder_cur_ov_ {0};     		 			// 拨弹盘开环电流覆盖 raw
@@ -70,6 +76,25 @@ static init::Thread::TaskResult Task(void* context)
 
     Feedback feedback {};
     feedback_sub_.TakeLatest(feedback);
+
+    {
+        topic::vision::Command vcmd {};
+        if (vision_sub_.TakeLatest(vcmd) == Take::Ok && vcmd.mode == 2)
+        {
+            float f_omega = 0.0f;
+            {
+                std::lock_guard<std::mutex> lock(var_mutex_);
+                f_omega = vision_feeder_omega_;
+            }
+            vision_feeding_ = true;
+            feeder_target_.store(f_omega, std::memory_order_relaxed);
+        }
+        else if (vision_feeding_)
+        {
+            vision_feeding_ = false;
+            feeder_target_.store(0.0f, std::memory_order_relaxed);
+        }
+    }
 
     Command cmd {};
     if (!feedback.remote.IsOn(Control::Robot))
@@ -250,5 +275,6 @@ REGISTER_SHELL_VAR_NOTIFY("feeder_target",   shell_feeder_target_, var_mutex_, S
 REGISTER_SHELL_VAR_NOTIFY("friction_cur0",   shell_cur0_,          var_mutex_, SetCur0,         nullptr);
 REGISTER_SHELL_VAR_NOTIFY("friction_cur1",   shell_cur1_,          var_mutex_, SetCur1,         nullptr);
 REGISTER_SHELL_VAR_NOTIFY("feeder_cur",      shell_feeder_cur_,    var_mutex_, SetFeederCur,    nullptr);
+REGISTER_SHELL_VAR("vision_feeder_omega",    vision_feeder_omega_, var_mutex_);
 
 } // namespace thread::friction
