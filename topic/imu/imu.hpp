@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include "algorithm/math/angle.hpp"
 #include "topic/channel.hpp"
 
 namespace topic::imu
@@ -51,6 +52,16 @@ struct Attitude
     float pitch         = 0.0f;                			// 俯仰角 deg
     float yaw           = 0.0f;                			// 偏航角 deg（无绝对参考，会漂）
     float yaw_total     = 0.0f;                			// 偏航累积角 deg
+
+    /**
+     * @brief 偏航角转 [-pi, pi] 弧度
+     * @return 归一化后的偏航角 rad
+     */
+    float YawRad() const
+    {
+        static constexpr float kDegToRad = 0.017453292519943295f;
+        return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(yaw * kDegToRad)));
+    }
 };
 
 inline Channel<Raw>      pub_ {std::chrono::milliseconds(100)};   // 原始量：停更 100 ms 过期；发布者：EtherCAT 线程

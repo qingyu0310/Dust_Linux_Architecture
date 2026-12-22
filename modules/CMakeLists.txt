@@ -14,7 +14,13 @@ if(CONFIG_DUST_MOD_DEV_IMU)
 endif()
 
 if(CONFIG_DUST_MOD_DEV_GIMBAL)
-    list(APPEND MODULE_SOURCES gimbal/gimbal.cpp)
+    list(APPEND MODULE_SOURCES
+        gimbal/gimbal.cpp
+        gimbal/tasks/gimbal_guard.cpp
+        gimbal/tasks/normal_coop.cpp
+        gimbal/tasks/solo_axis.cpp
+        gimbal/tasks/small_yaw_calib.cpp
+        gimbal/tasks/down_pitch_calib.cpp)
 endif()
 
 if(MODULE_SOURCES)

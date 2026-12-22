@@ -61,25 +61,40 @@ public:
         return world_ref_;
     }
 
-    void Update(float remote_yaw,
-                float world_yaw,
-                float big_joint,
-                float small_joint,
-                float down_pitch,
-                float dt,
-                float& big_target,
-                float& small_target,
-                float& world_target,
-                bool lock_small_zero = false)
+    /**
+     * @brief 协同分配器每拍输入
+     */
+    struct Input
     {
-        world_ref_ = Wrap(world_ref_ + remote_yaw * kYawRateLimitRad * dt);
+        float remote_yaw      = 0.0f;    // 遥控 yaw 轴归一化输入 [-1, 1]
+        float world_yaw       = 0.0f;    // IMU 世界偏航角 rad
+        float big_joint       = 0.0f;    // 大 yaw 关节角 rad
+        float small_joint     = 0.0f;    // 小 yaw 关节角 rad
+        float down_pitch      = 0.0f;    // 下 pitch 关节角 rad
+        float dt              = 0.0f;    // 周期 s
+        bool  lock_small_zero = false;   // 是否强制锁小 yaw 回零
+    };
+
+    /**
+     * @brief 协同分配器每拍输出
+     */
+    struct Output
+    {
+        float big_target   = 0.0f;   // 大 yaw 目标关节角 rad
+        float small_target = 0.0f;   // 小 yaw 分配偏移角 rad
+        float world_target = 0.0f;   // 世界目标偏航角 rad
+    };
+
+    Output Update(const Input& in)
+    {
+        world_ref_ = Wrap(world_ref_ + in.remote_yaw * kYawRateLimitRad * in.dt);
 
         // 底盘朝向：IMU 世界角减两轴关节角
-        const float base     = Wrap(world_yaw - big_joint - small_joint);
+        const float base     = Wrap(in.world_yaw - in.big_joint - in.small_joint);
         const float body_ref = Wrap(world_ref_ - base);
 
         // 小 yaw 软限随下 pitch 角度线性变化：0° → 0°，≥45° → ±30°；抬升/下降未到位时强制锁 0°
-        const float limit_scale = lock_small_zero ? 0.0f : std::clamp(down_pitch / kDownPitchFullRad, 0.0f, 1.0f);
+        const float limit_scale = in.lock_small_zero ? 0.0f : std::clamp(in.down_pitch / kDownPitchFullRad, 0.0f, 1.0f);
         const float soft_limit  = kSmallSoftLimitRad * limit_scale;
 
         // 目标需求给到小轴；超出当前动态软限的部分推给大轴参考
@@ -92,9 +107,7 @@ public:
             big_ref_ = Wrap(big_ref_ + excess);
         }
 
-        big_target   = big_ref_;
-        small_target = small_allocated;
-        world_target = world_ref_;
+        return Output { big_ref_, small_allocated, world_ref_ };
     }
 
 private:
