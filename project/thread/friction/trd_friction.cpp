@@ -14,6 +14,7 @@
 #include <cmath>
 #include <mutex>
 #include "Init_entry.hpp"
+#include "friction_config.hpp"
 #include "algorithm/controller/pid/pid.hpp"
 #include "log.hpp"
 #include "thread.hpp"
@@ -26,24 +27,10 @@ namespace thread::friction
 using namespace topic;
 using namespace topic::friction;
 
-constexpr float kAmpToRaw         = 16384.0f / 20.0f;   // C620 电流换算：20 A ↔ 16384 raw
-constexpr float kFeederAmpToRaw   = 10000.0f / 10.0f;   // C610 电流换算：10 A ↔ 10000 raw
-constexpr float kCurrentMaxA      = 15.0f;              // 摩擦轮单轮总电流限幅 A
-constexpr float kIntegralMaxA     = 3.0f;               // 摩擦轮积分项限幅 A
-constexpr float kFeederCurMaxA    = 8.0f;               // 拨弹盘总电流限幅 A
-constexpr float kFeederIntMaxA    = 3.0f;               // 拨弹盘积分项限幅 A
-constexpr float kLoopWn           = 40.0f;              // 摩擦轮闭环自然频率 rad/s
-constexpr float kLoopZeta         = 1.0f;               // 临界阻尼，避免转速过冲
-constexpr float kFeederJEqKt      = 0.002983f;          // 拨弹盘 J/Kt (A·s²/rad)
-constexpr float kFeederFricCKt    = 0.080312f;          // 拨弹盘 c/Kt (A)
-constexpr float kFeederWn         = 30.0f;              // 拨弹盘闭环自然频率 rad/s
+constexpr float kAmpToRaw       = 16384.0f / 20.0f;   // C620 电流换算：20 A ↔ 16384 raw
+constexpr float kFeederAmpToRaw = 10000.0f / 10.0f;   // C610 电流换算：10 A ↔ 10000 raw
 
-// 2026-12-22 实机辨识参数（槽 0 / 槽 1）
-constexpr float kWheelDir[kMotorSlots]  = { 1.0f, -1.0f };            	// 对向安装方向（正转出弹）
-constexpr float kJEqKt[kMotorSlots]     = { 0.002317f, 0.002075f };   	// J/Kt (A·s²/rad)
-constexpr float kFeederReadyMin   		= 50.0f;              			// 摩擦轮允许拨弹的最低目标转速 rad/s
-constexpr float kFricBKt[kMotorSlots]   = { 0.000363f, 0.000104f };   	// b/Kt (A·s/rad)
-constexpr float kFricCKt[kMotorSlots]   = { 0.008624f, 0.199065f };   	// c/Kt (A)
+static FrictionParams      params_ {};              // 发射机构运行时参数（friction.yaml）
 
 static init::Thread         thread_ {};              					// 发射机构 1 kHz 周期线程
 static Subscriber<Feedback> feedback_sub_ {pub_};    			// 反馈订阅者（遥控 + 摩擦轮 + 拨弹盘）
@@ -104,9 +91,9 @@ static init::Thread::TaskResult Task(void* context)
             continue;
         }
 
-        const float tgt = kWheelDir[i] * tgt_base;
-        const float ff  = kFricBKt[i] * tgt + kFricCKt[i] * std::tanh(tgt / 10.0f);
-        const float cur = std::clamp(pid_[i].Calc(tgt, feedback.motor[i].omega, dt) + ff, -kCurrentMaxA, kCurrentMaxA);
+        const float tgt = params_.wheel_dir[i] * tgt_base;
+        const float ff  = params_.fric_b_kt[i] * tgt + params_.fric_c_kt[i] * std::tanh(tgt / 10.0f);
+        const float cur = std::clamp(pid_[i].Calc(tgt, feedback.motor[i].omega, dt) + ff, -params_.current_max_a, params_.current_max_a);
 
         cmd.current[i] = static_cast<int16_t>(std::lround(cur * kAmpToRaw));
     }
@@ -121,7 +108,7 @@ static init::Thread::TaskResult Task(void* context)
     else
     {
         const float f_tgt = feeder_target_.load(std::memory_order_relaxed);
-        const bool  friction_ready = (tgt_base >= kFeederReadyMin) && (std::fabs(feedback.motor[0].omega) >= 0.5f * tgt_base) && (std::fabs(feedback.motor[1].omega) >= 0.5f * tgt_base);
+        const bool  friction_ready = (tgt_base >= params_.feeder_ready_min) && (std::fabs(feedback.motor[0].omega) >= 0.5f * tgt_base) && (std::fabs(feedback.motor[1].omega) >= 0.5f * tgt_base);
 
         if (!friction_ready || std::fabs(f_tgt) < 0.05f)
         {
@@ -130,8 +117,8 @@ static init::Thread::TaskResult Task(void* context)
         }
         else
         {
-            const float ff  = kFeederFricCKt * std::tanh(f_tgt / 1.0f);
-            const float cur = std::clamp(feeder_pid_.Calc(f_tgt, feedback.feeder.omega, dt) + ff, -kFeederCurMaxA, kFeederCurMaxA);
+            const float ff  = params_.feeder_fric_c_kt * std::tanh(f_tgt / 1.0f);
+            const float cur = std::clamp(feeder_pid_.Calc(f_tgt, feedback.feeder.omega, dt) + ff, -params_.feeder_cur_max_a, params_.feeder_cur_max_a);
             cmd.feeder_current = static_cast<int16_t>(std::lround(cur * kFeederAmpToRaw));
         }
     }
@@ -186,27 +173,29 @@ static void SetFeederCur(const debug::VarEntry&, double value, void*)
  */
 bool thread_init()
 {
+    LoadConfigFromYaml(params_);
+
     alg::pid::Pid::Config cfg {};
-    cfg.outMax  = kCurrentMaxA;
-    cfg.iOutMax = kIntegralMaxA;
+    cfg.outMax  = params_.current_max_a;
+    cfg.iOutMax = params_.integral_max_a;
     cfg.dt      = 0.001f;
     cfg.kd      = 0.0f;
 
     for (uint8_t i = 0; i < kMotorSlots; ++i)
     {
-        cfg.kp = 2.0f * kLoopZeta * kLoopWn * kJEqKt[i] - kFricBKt[i];
-        cfg.ki = kJEqKt[i] * kLoopWn * kLoopWn;
+        cfg.kp = 2.0f * params_.loop_zeta * params_.loop_wn * params_.j_eq_kt[i] - params_.fric_b_kt[i];
+        cfg.ki = params_.j_eq_kt[i] * params_.loop_wn * params_.loop_wn;
         pid_[i].Init(cfg);
 
         DUST_LOG_INF("friction%u PI: kp=%.4f ki=%.4f", static_cast<unsigned>(i), static_cast<double>(cfg.kp), static_cast<double>(cfg.ki));
     }
 
     alg::pid::Pid::Config f_cfg {};
-    f_cfg.kp      = 2.0f * kLoopZeta * kFeederWn * kFeederJEqKt;
-    f_cfg.ki      = kFeederJEqKt * kFeederWn * kFeederWn;
+    f_cfg.kp      = 2.0f * params_.loop_zeta * params_.feeder_wn * params_.feeder_j_eq_kt;
+    f_cfg.ki      = params_.feeder_j_eq_kt * params_.feeder_wn * params_.feeder_wn;
     f_cfg.kd      = 0.0f;
-    f_cfg.iOutMax = kFeederIntMaxA;
-    f_cfg.outMax  = kFeederCurMaxA;
+    f_cfg.iOutMax = params_.feeder_int_max_a;
+    f_cfg.outMax  = params_.feeder_cur_max_a;
     f_cfg.dt      = 0.001f;
     feeder_pid_.Init(f_cfg);
 

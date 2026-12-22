@@ -162,6 +162,28 @@ public:
     }
 
     /**
+     * @brief 标定参数快照（用于 YAML 持久化）
+     */
+    struct CalibData
+    {
+        float big_yaw_zero_deg    = 0.0f;    // 大 yaw 零位 deg
+        float small_yaw_zero_deg  = 0.0f;    // 小 yaw 零位 deg
+        float down_pitch_zero_deg = 0.0f;    // 下 pitch 零位 deg
+        float down_pitch_min_deg  = 0.0f;    // 下 pitch 下限 deg
+        float down_pitch_max_deg  = 64.0f;   // 下 pitch 上限 deg
+    };
+
+    /**
+     * @brief 读取当前标定参数快照
+     */
+    CalibData GetCalib() const;
+
+    /**
+     * @brief 消费一次标定落盘请求（仅在标定完成时返回 true）
+     */
+    bool ConsumeCalibDirty();
+
+    /**
      * @brief 协议反馈 → 电机反馈（唯一协议转换点）
      * @param raw PDO 云台反馈
      * @return 电机原始反馈
@@ -303,6 +325,7 @@ private:
     uint8_t    shell_cmd_ = 0;         		    // 当前命令（见 Cmd）
  
     bool       over_torque_latch_ = false;      // 超力矩锁存：全轴力矩锁 0，需切失能/SA 复位
+    bool       calib_dirty_       = false;      // 标定参数已更新，等待线程落盘 YAML
 	
     uint16_t   sat_frames_[kSlotCount] {};      // 各轴连续满幅饱和拍数
 

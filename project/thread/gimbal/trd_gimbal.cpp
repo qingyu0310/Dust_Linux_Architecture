@@ -15,6 +15,7 @@
 #include <chrono>
 #include <mutex>
 #include "Init_entry.hpp"
+#include "gimbal_config.hpp"
 #include "log.hpp"
 #include "thread.hpp"
 #include "topic/channel.hpp"
@@ -27,7 +28,7 @@ namespace thread::gimbal
 using modules::gimbal::GimbalManager;
 
 static GimbalManager gimbal_ {};   // 云台总合管理类（纯计算）
-static init::Thread thread_ {};    // 周期线程
+static init::Thread  thread_ {};   // 周期线程
 
 static topic::Subscriber<topic::gimbal::Feedback> feedback_sub_ {topic::gimbal::pub_};   // 云台反馈
 static topic::Subscriber<topic::imu::Attitude>    attitude_sub_ {topic::imu::sub_};      // 姿态解算
@@ -135,6 +136,11 @@ static init::Thread::TaskResult Task(void* context)
         {
             shell_cmd_ = 0;
         }
+    }
+
+    if (gimbal_.ConsumeCalibDirty())
+    {
+        SaveCalibToYaml(gimbal_.GetCalib());
     }
 
     Publish(out);
@@ -253,7 +259,10 @@ static void SetDitherDown(const debug::VarEntry&, double value, void*)
  */
 bool thread_init()
 {
-    if (!gimbal_.Init(kGimbalConfig))
+    GimbalManager::Config cfg = kGimbalConfig;
+    LoadConfigFromYaml(cfg);
+
+    if (!gimbal_.Init(cfg))
     {
         return false;
     }

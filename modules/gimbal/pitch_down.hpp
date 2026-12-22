@@ -77,6 +77,18 @@ public:
     }
 
     /**
+     * @brief 运行时更新关节软限位（标定后调用）
+     */
+    void SetLimits(float min_rad, float max_rad)
+    {
+        config_.position_min = min_rad;
+        config_.position_max = max_rad;
+    }
+
+    float MinPosition() const { return config_.position_min; }
+    float MaxPosition() const { return config_.position_max; }
+
+    /**
      * @brief 本轴是否已到达目标附近（上 pitch 的接管门禁用）
      * @param joint  关节系量测
      * @param target 目标关节角 rad

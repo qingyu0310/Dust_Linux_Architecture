@@ -1,0 +1,16 @@
+friction:
+  wheel_dir: [1.0, -1.0]
+  j_eq_kt: [0.002317, 0.002075]
+  fric_b_kt: [0.000363, 0.000104]
+  fric_c_kt: [0.008624, 0.199065]
+  loop_wn: 40.0
+  loop_zeta: 1.0
+  current_max_a: 15.0
+  integral_max_a: 3.0
+  feeder_ready_min: 50.0
+feeder:
+  j_eq_kt: 0.002983
+  fric_c_kt: 0.080312
+  wn: 30.0
+  cur_max_a: 8.0
+  int_max_a: 3.0

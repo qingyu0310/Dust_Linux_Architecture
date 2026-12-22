@@ -12,6 +12,7 @@
  */
 
 #include "Init_entry.hpp"
+#include "imu_config.hpp"
 #include "modules/imu/imu.hpp"
 
 namespace thread::imu
@@ -31,6 +32,7 @@ static modules::imu::ImuOffsetData offset
  */
 bool thread_init()
 {
+    LoadConfigFromYaml(offset);
     return imu_.Init(modules::imu::ImuStartMode::Normal, offset, {});
 }
 

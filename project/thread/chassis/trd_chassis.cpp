@@ -13,6 +13,7 @@
  */
 
 #include "Init_entry.hpp"
+#include "chassis_config.hpp"
 #include "log.hpp"
 #include "thread.hpp"
 #include "var.hpp"
@@ -39,6 +40,7 @@ using topic::ecat_rx_pdo::SwitchPos;
 
 static init::Thread thread_ {};
 static std::mutex   var_mutex_;           			// chassis_v / chassis_w 的 shell 访问锁
+static ChassisParams params_ {};                    // 底盘运行时参数（chassis.yaml）
 
 static Pid   pid_[kMotorCount] {};        			// 四轮速度环
 static float last_target_[kMotorCount] {};        	// 惯性前馈上一拍目标
@@ -65,15 +67,15 @@ static bool have_last_tick_ = false;              				 // 是否已有上一拍�
 static float FrictionFeedforward(uint8_t wheel, float target, float omega)
 {
     const bool  forward  = (target >= 0.0f);
-    const float a        = forward ? kFricA[wheel] : kFricANeg[wheel];
-    const float b        = forward ? kFricB[wheel] : kFricBNeg[wheel];
-    const float a_static = forward ? kFricStatic[wheel] : kFricStaticNeg[wheel];
+    const float a        = forward ? params_.fric_a[wheel] : params_.fric_a_neg[wheel];
+    const float b        = forward ? params_.fric_b[wheel] : params_.fric_b_neg[wheel];
+    const float a_static = forward ? params_.fric_static[wheel] : params_.fric_static_neg[wheel];
 
     // 方向：用目标转速，平滑宽度小，低速目标也能拿到满静摩擦
-    const float s = std::tanh(target / kFricStaticSmooth);
+    const float s = std::tanh(target / params_.fric_static_smooth);
 
     // 静摩擦随实际转速平方指数衰减回库仑值
-    const float r     = omega / kFricSmooth;
+    const float r     = omega / params_.fric_smooth;
     const float a_eff = a + (a_static - a) * std::exp(-r * r);
 
     return a_eff * s + b * target;
@@ -93,13 +95,13 @@ static float InertiaFeedforward(uint8_t wheel, float omega, float dt)
 
     if (target_valid_[wheel] && dt > 1.0e-4f)
     {
-        accel = std::clamp((omega - last_target_[wheel]) / dt, -kAccelLimit, kAccelLimit);
+        accel = std::clamp((omega - last_target_[wheel]) / dt, -params_.accel_limit, params_.accel_limit);
     }
 
     last_target_[wheel]  = omega;
     target_valid_[wheel] = true;
 
-    return kJEq[wheel] * accel;
+    return params_.j_eq[wheel] * accel;
 }
 
 /**
@@ -117,13 +119,13 @@ static float SpeedCurrent(uint8_t wheel, float target, float omega, float dt)
     const float requested      = feedback + feedforward;
 
     // PI 内部只能看到反馈电流；前馈使总输出饱和时，也不能继续向饱和方向积分。
-    if ((requested > kControlCurrentMax && integral_delta > 0.0f) || (requested < -kControlCurrentMax && integral_delta < 0.0f))
+    if ((requested > params_.control_current_max && integral_delta > 0.0f) || (requested < -params_.control_current_max && integral_delta < 0.0f))
     {
         ctrl.SetIntegralError(integral_before);
         feedback -= integral_delta;
     }
 
-    return std::clamp(feedback + feedforward, -kControlCurrentMax, kControlCurrentMax);
+    return std::clamp(feedback + feedforward, -params_.control_current_max, params_.control_current_max);
 }
 
 /**
@@ -229,8 +231,8 @@ static init::Thread::TaskResult Task(void* context)
         static constexpr float kSqrt2 = 1.41421356f;   // 对角线 → 边投影
 
         // 轮角速度 = 底盘线速度 / 轮半径
-        const float mx = vx / kWheelRadius;
-        const float my = vy / kWheelRadius;
+        const float mx = vx / params_.wheel_radius;
+        const float my = vy / params_.wheel_radius;
         const float wz = spin ? w_limit : 0.0f;
 
         target[0] = (-mx + my) * kSqrt2 + wz;
@@ -243,7 +245,7 @@ static init::Thread::TaskResult Task(void* context)
             const float omega = feedback.motor[i].omega;
 
             // 目标为 0 且已停稳才清积分断流；还在滑行时继续用速度环主动刹停
-            if (std::fabs(target[i]) < kStopTarget && std::fabs(omega) < 0.3f)
+            if (std::fabs(target[i]) < params_.stop_target && std::fabs(omega) < 0.3f)
             {
                 ResetSpeedControl(i);
                 continue;
@@ -282,18 +284,26 @@ static init::Thread::TaskResult Task(void* context)
  */
 bool thread_init()
 {
+    LoadConfigFromYaml(params_);
+    {
+        std::lock_guard<std::mutex> lock(var_mutex_);
+        chassis_v          = params_.v_scale;
+        chassis_w          = params_.w_spin;
+        chassis_yaw_offset = params_.yaw_offset_deg;
+    }
+
     Pid::Config pid_cfg {};
 
-    pid_cfg.outMax  = kControlCurrentMax;
-    pid_cfg.iOutMax = kIntegralCurrentMax;
+    pid_cfg.outMax  = params_.control_current_max;
+    pid_cfg.iOutMax = params_.integral_current_max;
     pid_cfg.dt      = 0.001f;
     pid_cfg.kd      = 0.0f;
 
     for (uint8_t i = 0; i < kMotorCount; ++i)
     {
-        const float b  = 0.5f * (kFricB[i] + kFricBNeg[i]);
-        const float kp = 2.0f *  kSpeedLoopZeta * kSpeedLoopWn * kJEq[i] - b;
-        const float ki = kJEq[i] * kSpeedLoopWn * kSpeedLoopWn;
+        const float b  = 0.5f * (params_.fric_b[i] + params_.fric_b_neg[i]);
+        const float kp = 2.0f * params_.speed_loop_zeta * params_.speed_loop_wn * params_.j_eq[i] - b;
+        const float ki = params_.j_eq[i] * params_.speed_loop_wn * params_.speed_loop_wn;
 
         pid_cfg.kp = kp;
         pid_cfg.ki = ki;

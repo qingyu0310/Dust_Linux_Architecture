@@ -1,0 +1,20 @@
+chassis:
+  wheel_radius: 0.285
+  v_scale: 2.0
+  w_spin: 5.0
+  yaw_offset_deg: 0.0
+  speed_loop_wn: 22.0
+  speed_loop_zeta: 1.0
+  control_current_max: 20.0
+  integral_current_max: 8.0
+  accel_limit: 200.0
+  stop_target: 0.05
+  fric_smooth: 0.5
+  fric_static_smooth: 0.05
+  fric_a: [0.33983, 0.27259, 0.53885, 0.49975]
+  fric_b: [0.01966, 0.02159, 0.04012, 0.02587]
+  fric_a_neg: [0.31649, 0.28193, 0.47052, 0.50784]
+  fric_b_neg: [0.02408, 0.02293, 0.04561, 0.02563]
+  fric_static: [0.65, 0.63, 0.84, 0.74]
+  fric_static_neg: [0.44, 0.53, 1.15, 0.68]
+  j_eq: [0.01816, 0.01951, 0.01997, 0.01881]

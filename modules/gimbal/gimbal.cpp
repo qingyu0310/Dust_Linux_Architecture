@@ -271,6 +271,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         big_yaw_.SetZeroOffset(new_zero);
         big_yaw_.Reset();
         yaw_coop_.Init(0.0f, world_yaw);
+        calib_dirty_ = true;
         {
             std::lock_guard<std::mutex> lock(control_mutex_);
             target_.big_yaw = 0.0f;
@@ -660,6 +661,7 @@ void GimbalManager::StepSmallYawCalib(const motor::Feedback& big_raw, const moto
                 const float center_raw = 0.5f * (small_calib_.pos_raw + small_calib_.neg_raw);
                 const float new_zero   = small_yaw_.ToJoint(motor::Feedback{motor::State::Enabled, center_raw, 0.0f, 0.0f}).position + old_zero;
                 small_yaw_.SetZeroOffset(new_zero);
+                calib_dirty_ = true;
 
                 small_calib_.small_target = small_yaw_.ToJoint(small_raw).position;
                 small_calib_.phase        = CalibPhase::ReturnZero;
@@ -843,6 +845,9 @@ void GimbalManager::StepDownPitchCalib(const motor::Feedback& big_raw,
                 const float old_zero = pitch_down_.ZeroOffset();
                 const float new_zero = pitch_down_.ToJoint(motor::Feedback{ motor::State::Enabled, down_calib_.neg_raw, 0.0f, 0.0f }).position + old_zero;
                 pitch_down_.SetZeroOffset(new_zero);
+                const float safe_max = std::max(0.0f, travel - 1.0f * kDegToRad);
+                pitch_down_.SetLimits(0.0f, safe_max);
+                calib_dirty_ = true;
 
                 down_calib_.target      = pitch_down_.ToJoint(down_raw).position;
                 down_calib_.phase       = DownCalibPhase::ReturnTarget;
@@ -890,6 +895,27 @@ void GimbalManager::StepDownPitchCalib(const motor::Feedback& big_raw,
     }
 
     out.torque[down] = 0.0f;
+}
+
+GimbalManager::CalibData GimbalManager::GetCalib() const
+{
+    return CalibData {
+        big_yaw_.ZeroOffset() * kRadToDeg,
+        small_yaw_.ZeroOffset() * kRadToDeg,
+        pitch_down_.ZeroOffset() * kRadToDeg,
+        pitch_down_.MinPosition() * kRadToDeg,
+        pitch_down_.MaxPosition() * kRadToDeg,
+    };
+}
+
+bool GimbalManager::ConsumeCalibDirty()
+{
+    if (!calib_dirty_)
+    {
+        return false;
+    }
+    calib_dirty_ = false;
+    return true;
 }
 
 } // namespace modules::gimbal

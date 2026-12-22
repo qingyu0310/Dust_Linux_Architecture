@@ -20,19 +20,27 @@ if(CONFIG_TRD_ETHERCAT)
 endif()
 
 if(CONFIG_TRD_IMU)
-    target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/imu/trd_imu.cpp)
+    target_sources(dust_app PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/imu/trd_imu.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/imu/imu_config.cpp)
     target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/imu)
 endif()
 
 if(CONFIG_TRD_CHASSIS)
-    target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/chassis/trd_chassis.cpp)
+    target_sources(dust_app PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/chassis/trd_chassis.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/chassis/chassis_config.cpp)
     target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/chassis)
 endif()
 
 if(CONFIG_TRD_GIMBAL)
-    target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gimbal/trd_gimbal.cpp)
+    target_sources(dust_app PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/gimbal/trd_gimbal.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/gimbal/gimbal_config.cpp)
     target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gimbal)
 endif()
 
-target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/friction/trd_friction.cpp)
+target_sources(dust_app PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/friction/trd_friction.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/friction/friction_config.cpp)
 target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/friction)
