@@ -41,7 +41,7 @@ namespace modules::gimbal
 struct PitchUpInput
 {
     float imu_pitch   = 0.0f;   // 当前俯仰角 rad
-    float pitch_omega = 0.0f;   // 俯仰角速度 rad/s（IMU -gyro_y，无电机 4 帧 ZOH 延时）
+    float pitch_omega = 0.0f;   // 俯仰角速度 rad/s（IMU gyro_y，无电机 4 帧 ZOH 延时）
     float target      = 0.0f;   // 目标俯仰角 rad
 };
 

@@ -126,8 +126,9 @@ void PublishFromEcat(const topic::ecat_rx_pdo::ImuFeedback& imu, const topic::ec
     }
     else
     {
-        tx.pitch_vel = imu.gyro[1];
-        tx.yaw_vel   = imu.gyro[2];
+        // 倒装 IMU 绕 X 轴旋转 180° 翻正（y -> -y, z -> -z）
+        tx.pitch_vel = -imu.gyro[1];
+        tx.yaw_vel   = -imu.gyro[2];
     }
 
     {

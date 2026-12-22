@@ -22,8 +22,8 @@ static modules::imu::ImuManager imu_ {};
 
 static modules::imu::ImuOffsetData offset 
 {
-    { 0.010312f, 0.011803f, -0.008996f},   // gyro_offset rad/s
-    { 0.030930f, 0.020208f,  1.090624f},   // accel_offset m/s²
+    { 0.010312f, -0.011803f,  0.008996f},   // gyro_offset rad/s
+    { 0.030930f, -0.020208f, -1.090624f},   // accel_offset m/s²
 };
 
 /**

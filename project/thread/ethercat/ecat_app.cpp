@@ -182,11 +182,13 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
         raw.source_seq     = inputs.imu.source_seq;
         raw.sample_tick_us = inputs.imu.sample_tick_us;
 
-        for (uint8_t i = 0; i < 3; ++i)
-        {
-            raw.gyro[i]  = inputs.imu.gyro[i];
-            raw.accel[i] = inputs.imu.accel[i];
-        }
+        // 倒装 IMU 绕 X 轴旋转 180° 翻正（y -> -y, z -> -z）
+        raw.gyro[0]  =  inputs.imu.gyro[0];
+        raw.gyro[1]  = -inputs.imu.gyro[1];
+        raw.gyro[2]  = -inputs.imu.gyro[2];
+        raw.accel[0] =  inputs.imu.accel[0];
+        raw.accel[1] = -inputs.imu.accel[1];
+        raw.accel[2] = -inputs.imu.accel[2];
 
         topic::imu::pub_.Publish(raw);  // 原始量交给 IMU 线程，ecat 不做解算
     }

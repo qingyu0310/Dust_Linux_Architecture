@@ -135,9 +135,7 @@ static init::Thread::TaskResult Task(void* context)
         last_vision_seq_ = vcmd.seq;
 
         const float new_yaw = attitude_cache_.YawRad() + vcmd.yaw;
-        const auto& up_cfg  = kPitchUpConfig.motor;
-        const float cur_up  = up_cfg.direction * feedback_cache_.motor[static_cast<uint8_t>(Slot::UpPitch)].position - up_cfg.zero_offset;
-        const float new_up  = cur_up + vcmd.pitch;
+        const float new_up  = attitude_cache_.pitch * kDegToRad + vcmd.pitch;
 
         gimbal_.SetTarget(Slot::BigYaw, new_yaw);
         gimbal_.SetTarget(Slot::UpPitch, new_up);

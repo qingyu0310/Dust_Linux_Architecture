@@ -332,7 +332,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     {
         out.torque[down] = pitch_down_.Step(down_raw, PitchDownInput{ ctx.targets.down, ctx.dithers.down }, ctx.dt);
     }
-    out.torque[up]      = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, -attitude.gyro[1], ctx.targets.up }, ctx.dt);
+    out.torque[up]      = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, attitude.gyro[1], ctx.targets.up }, ctx.dt);
     out.down_pitch_done = pitch_down_.Reached(ctx.down_joint, (ctx.lift_cmd != 0) ? (45.0f * kDegToRad) : 0.0f);
 
     if (guard_.ProtectOutput(axes_, out))
