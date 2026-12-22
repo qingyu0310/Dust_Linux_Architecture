@@ -245,12 +245,6 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         dithers   = dither_;
     }
 
-    if (!guard_.CheckInput(shell_cmd == Cmd::Disable, feedback, axes_, out))
-    {
-        ResetAll();
-        return;
-    }
-
     const uint8_t up   = static_cast<uint8_t>(Slot::UpPitch);
     const uint8_t down = static_cast<uint8_t>(Slot::DownPitch);
 
@@ -266,9 +260,18 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         dithers,
         0.0f,
         lift_cmd,
-        CleanupInactiveModes(shell_cmd),
+        false,
         dt,
     };
+
+    if (!guard_.CheckInput(shell_cmd == Cmd::Disable, feedback, axes_, out))
+    {
+        ResetAll();
+        LogTickDebug(ctx, out);
+        return;
+    }
+
+    ctx.mode_exited = CleanupInactiveModes(shell_cmd);
 
     bool skip_down_step = false;
     switch (shell_cmd)

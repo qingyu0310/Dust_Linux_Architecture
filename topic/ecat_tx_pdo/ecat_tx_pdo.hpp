@@ -35,7 +35,7 @@ struct CommandHeader
     uint16_t byte_length;            // 必须 256
     uint32_t compute_time_us;        // 主站控制计算耗时，诊断用
     bool     flags;                  // true=允许从站发送控制指令
-    uint8_t  node_cmd;               // 节点控制：0=正常，1=软复位进入 Bootloader
+    uint8_t  node_cmd;               // 节点控制：0=正常，1=软复位进入 Bootloader，2=上位机退出下线
 
     /**
      * @brief 填命令头

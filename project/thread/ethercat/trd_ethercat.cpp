@@ -276,11 +276,44 @@ void thread_stop()
 }
 
 /**
- * @brief 等待周期线程退出后关闭主站
+ * @brief 上位机退出（Ctrl+C / SIGTERM）前向从站连发安全下线帧：置 node_cmd=2、flags=false、全轴清零并下发云台失能
+ */
+static void SendShutdownFrames()
+{
+    PdoOutputs outputs {};
+    topic::gimbal::Command gimbal_disable {};
+    for (uint8_t i = 0; i < topic::gimbal::kMotorSlots; ++i)
+    {
+        gimbal_disable.cmd[i] = topic::gimbal::Cmd::Disable;
+    }
+
+    outputs.Fill(topic::chassis::Command{}, gimbal_disable, topic::friction::Command{});
+    outputs.header.flags    = false;
+    outputs.header.node_cmd = 2;
+
+    std::memcpy(&ecat_.OutputsRef(), &outputs, sizeof(outputs));
+    for (int i = 0; i < 5; ++i)
+    {
+        if (!ecat_.Send())
+        {
+            break;
+        }
+        (void)ecat_.Read();
+        std::this_thread::sleep_for(DUST_MSEC(1));
+    }
+    DUST_LOG_INF("ecat: host shutdown notified (node_cmd=2, flags=0, all motors zeroed/disabled)");
+}
+
+/**
+ * @brief 等待周期线程退出后发送下线通知并关闭主站
  */
 void thread_join()
 {
     thread_.Join();
+    if (ecat_.IsReady() && current_mode_ == NodeMode::App)
+    {
+        SendShutdownFrames();
+    }
     ecat_.Close();
 }
 

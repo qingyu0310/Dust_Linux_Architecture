@@ -16,8 +16,12 @@ import argparse
 import re
 import socket
 import statistics
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dust_ctl  # noqa: E402
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 LINE_RE = re.compile(
@@ -30,12 +34,9 @@ LINE_RE = re.compile(
 
 
 def send_cmds(sock_path: str, cmds: list[str]) -> None:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(2.0)
-        s.connect(sock_path)
-        for cmd in cmds:
-            s.sendall((cmd + "\n").encode())
-            time.sleep(0.02)
+    rc = dust_ctl.send_lines(cmds, sock_path, 0.0, name="up_torque_chk")
+    if rc != 0:
+        raise SystemExit(rc)
 
 
 def line_count(log_path: str) -> int:
@@ -142,7 +143,7 @@ def summarize(rows: list[dict]) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="检测 up_pitch 计算力矩输出与反馈状态")
-    ap.add_argument("--dur", type=float, default=4.0, help="采集时长（秒，默认 4.0）")
+    ap.add_argument("--dur", type=float, default=15.0, help="采集时长（秒，默认 15.0）")
     ap.add_argument("--sock", default="/tmp/dust.sock", help="控制 socket 路径")
     ap.add_argument("--log", default="/tmp/dust.log", help="日志文件路径")
     ap.add_argument("--analyze-only", type=int, default=None, metavar="LINE",
