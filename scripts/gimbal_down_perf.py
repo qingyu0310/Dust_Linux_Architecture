@@ -23,6 +23,10 @@ import socket
 import statistics
 import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dust_ctl  # noqa: E402
 
 FIELD = re.compile(r"(\w+)=(-?[\d.]+)")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -31,15 +35,9 @@ LOG_DEFAULT = "/tmp/dust.log"
 
 
 def send(sock_path, lines):
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.connect(sock_path)
-            for line in lines:
-                sock.sendall((line + "\n").encode())
-    except OSError as error:
-        print(f"!! 连不上 {sock_path}：{error}", file=sys.stderr)
-        print("   确认程序在跑（开了 DUST_CMD_SHELL_SOCKET）且只有一个实例", file=sys.stderr)
-        raise SystemExit(1)
+    rc = dust_ctl.send_lines(lines, sock_path, 0.0, name="down_perf")
+    if rc != 0:
+        raise SystemExit(rc)
 
 
 def line_count(path):

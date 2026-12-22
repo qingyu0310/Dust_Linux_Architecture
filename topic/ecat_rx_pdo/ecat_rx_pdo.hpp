@@ -41,7 +41,7 @@ enum class Control : uint8_t
  */
 enum class Switch : uint8_t
 {
-    Nav     = 0,   // 导航接管开关（switch1，bit7~8：SBUS sb / DR16 sw2，Down=导航接管）
+    Nav     = 0,   // SBUS sb / DR16 sw2（switch1，bit7~8：Up=小陀螺, Mid=正常, Down=导航接管）
     Custom2 = 1,   // 自定义拨杆 2（switch2，bit9~10）
     Custom3 = 2,   // 自定义拨杆 3（switch3，bit11~12）
     Custom4 = 3,   // 自定义拨杆 4（switch4，bit13~14）

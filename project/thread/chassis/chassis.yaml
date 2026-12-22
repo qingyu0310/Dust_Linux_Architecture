@@ -2,7 +2,7 @@ chassis:
   wheel_radius: 0.285
   v_scale: 2.0
   w_spin: 5.0
-  yaw_offset_deg: 0.0
+  yaw_offset_deg: -90.0
   speed_loop_wn: 22.0
   speed_loop_zeta: 1.0
   control_current_max: 20.0

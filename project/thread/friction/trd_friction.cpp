@@ -71,8 +71,19 @@ static init::Thread::TaskResult Task(void* context)
     Feedback feedback {};
     feedback_sub_.TakeLatest(feedback);
 
-    const float tgt_base = target_omega_.load(std::memory_order_relaxed);
     Command cmd {};
+    if (!feedback.remote.IsOn(Control::Robot))
+    {
+        for (uint8_t i = 0; i < kMotorSlots; ++i)
+        {
+            pid_[i].Reset();
+        }
+        feeder_pid_.Reset();
+        sub_.Publish(cmd);
+        return init::Thread::TaskResult::Continue;
+    }
+
+    const float tgt_base = target_omega_.load(std::memory_order_relaxed);
 
     for (uint8_t i = 0; i < kMotorSlots; ++i)
     {

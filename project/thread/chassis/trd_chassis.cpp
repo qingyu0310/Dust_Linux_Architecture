@@ -178,9 +178,10 @@ static init::Thread::TaskResult Task(void* context)
         nav_vy         = chassis_nav_vy;
     }
 
-    const bool enabled = feedback.remote.IsOn(Control::Robot);
-    const bool spin    = feedback.remote.IsOn(Control::Spin);
-    const bool nav     = (feedback.remote.GetSwitch(Switch::Nav) == SwitchPos::Down);
+    const bool      enabled = feedback.remote.IsOn(Control::Robot);
+    const SwitchPos sb      = feedback.remote.GetSwitch(Switch::Nav);
+    const bool      spin    = (sb == SwitchPos::Up);
+    const bool      nav     = (sb == SwitchPos::Down);
 
     float vx = 0.0f;
     float vy = 0.0f;
