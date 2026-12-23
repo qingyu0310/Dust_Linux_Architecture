@@ -32,6 +32,7 @@ bool GimbalManager::Init(const Config& config)
         target_.up        = config.target_up;
         target_.down      = config.target_down;
         dither_           = AxisDithers {};
+        vision_ff_        = VisionFeedforward {};
         shell_cmd_        = Cmd::Normal;
     }
 
@@ -113,6 +114,27 @@ void GimbalManager::SetDitherDown(float torque_nm)
     std::lock_guard<std::mutex> lock(control_mutex_);
 
     dither_.down = std::clamp(torque_nm, -3.0f, 3.0f);
+}
+
+void GimbalManager::SetVisionFeedforward(const VisionFeedforward& ff)
+{
+    std::lock_guard<std::mutex> lock(control_mutex_);
+
+    vision_ff_ = ff;
+}
+
+void GimbalManager::SetUpFeedforward(float ff_vel, float ff_acc)
+{
+    std::lock_guard<std::mutex> lock(control_mutex_);
+
+    pitch_up_.SetFeedforward(ff_vel, ff_acc);
+}
+
+void GimbalManager::SetSmallYawFeedforward(float ff_vel, float ff_acc)
+{
+    std::lock_guard<std::mutex> lock(control_mutex_);
+
+    small_yaw_.SetFeedforward(ff_vel, ff_acc);
 }
 
 void GimbalManager::ConsumeBigYawZeroRequest(const topic::gimbal::Feedback& feedback)
@@ -233,16 +255,18 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 
     ConsumeBigYawZeroRequest(feedback);
 
-    uint8_t     shell_cmd = 0;
-    uint8_t     lift_cmd  = 1;
-    AxisTargets targets {};
-    AxisDithers dithers {};
+    uint8_t           shell_cmd = 0;
+    uint8_t           lift_cmd  = 1;
+    AxisTargets       targets {};
+    AxisDithers       dithers {};
+    VisionFeedforward vision_ff {};
     {
         std::lock_guard<std::mutex> lock(control_mutex_);
         shell_cmd = shell_cmd_;
         lift_cmd  = lift_cmd_;
         targets   = target_;
         dithers   = dither_;
+        vision_ff = vision_ff_;
     }
 
     const uint8_t up   = static_cast<uint8_t>(Slot::UpPitch);
@@ -258,6 +282,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         pitch_down_.ToJoint(down_raw),
         targets,
         dithers,
+        vision_ff,
         0.0f,
         lift_cmd,
         false,
@@ -332,7 +357,9 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     {
         out.torque[down] = pitch_down_.Step(down_raw, PitchDownInput{ ctx.targets.down, ctx.dithers.down }, ctx.dt);
     }
-    out.torque[up]      = pitch_up_.Step(ToMotor(feedback.motor[up]), PitchUpInput{ attitude.pitch * kDegToRad, attitude.gyro[1], ctx.targets.up }, ctx.dt);
+    out.torque[up]      = pitch_up_.Step(ToMotor(feedback.motor[up]),
+                                         PitchUpInput{ attitude.pitch * kDegToRad, attitude.gyro[1], ctx.targets.up, ctx.vision_ff.pitch_vel, ctx.vision_ff.pitch_acc },
+                                         ctx.dt);
     out.down_pitch_done = pitch_down_.Reached(ctx.down_joint, (ctx.lift_cmd != 0) ? (45.0f * kDegToRad) : 0.0f);
 
     if (guard_.ProtectOutput(axes_, out))

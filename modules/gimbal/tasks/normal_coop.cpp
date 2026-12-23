@@ -66,7 +66,7 @@ void NormalCoopTask::Step(TickContext& ctx, GimbalAxes& axes, TickOutput& out)
     }
 
     out.torque[small_yaw] = axes.small_yaw.Step(ToMotor(ctx.feedback.motor[small_yaw]),
-                                                SmallYawInput{ world_yaw, ctx.world_target, ctx.attitude.gyro[2], ctx.dithers.small_yaw },
+                                                SmallYawInput{ world_yaw, ctx.world_target, ctx.attitude.gyro[2], ctx.dithers.small_yaw, ctx.vision_ff.yaw_vel, ctx.vision_ff.yaw_acc },
                                                 ctx.dt);
 												
     out.torque[big_yaw]   = axes.big_yaw.Step(ToMotor(ctx.feedback.motor[big_yaw]),

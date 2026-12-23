@@ -47,8 +47,6 @@ static uint16_t   tx_bullet_count_ = 0;                                     // �
 static uint8_t    tx_enemy_color_  = 0;                                     // 下发敌方颜色：0=未知 1=红 2=蓝
 
 static uint32_t   last_rx_seq_  = 0;                                        // 上次已处理的共享内存序号
-static uint8_t    last_rx_mode_ = 0;                                        // 上次模式（仅变化时打 INF 日志）
-static bool       has_rx_       = false;                                    // 是否已收到过至少一帧视觉命令
 
 static topic::imu::Attitude attitude_cache_ {};                             // 最新姿态缓存
 
@@ -103,6 +101,8 @@ static void OnShellVisionVar(const debug::VarEntry&, double, void*)
  */
 void PublishFromEcat(const topic::ecat_rx_pdo::ImuFeedback& imu, const topic::ecat_rx_pdo::GimbalFeedback (&gimbal)[4])
 {
+    (void)gimbal;
+
     if (!mailbox_.IsOpen())
     {
         return;
@@ -116,17 +116,14 @@ void PublishFromEcat(const topic::ecat_rx_pdo::ImuFeedback& imu, const topic::ec
         tx.q[i] = attitude_cache_.quaternion[i];
     }
 
-    // 直接使用本帧 EtherCAT 云台编码器角速度（槽位 1=小 yaw, 2=上 pitch），未接入时回退到 IMU 陀螺仪
-    static constexpr uint8_t kSmallYawSlot = 1;
-    static constexpr uint8_t kUpPitchSlot  = 2;
-    if (gimbal[kSmallYawSlot].status != topic::ecat_rx_pdo::DmState::Unpowered)
+    // 与 tx.q 同源同帧：优先使用已去偏且翻正后的 Attitude::gyro，首帧未就绪时回退到翻正后的原始 IMU
+    if (attitude_cache_.version != 0)
     {
-        tx.yaw_vel   = gimbal[kSmallYawSlot].omega;
-        tx.pitch_vel = gimbal[kUpPitchSlot].omega;
+        tx.pitch_vel = attitude_cache_.gyro[1];
+        tx.yaw_vel   = attitude_cache_.gyro[2];
     }
     else
     {
-        // 倒装 IMU 绕 X 轴旋转 180° 翻正（y -> -y, z -> -z）
         tx.pitch_vel = -imu.gyro[1];
         tx.yaw_vel   = -imu.gyro[2];
     }
@@ -183,17 +180,6 @@ static init::Thread::TaskResult Task(void* context)
             topic::vision::sub_.Publish(cmd);
         }
 
-        if (!has_rx_ || rx.mode != last_rx_mode_)
-        {
-            has_rx_      = true;
-            last_rx_mode_ = rx.mode;
-            DUST_LOG_INF("vision: rx seq=%u mode=%u yaw=%.4f pitch=%.4f",
-                         static_cast<unsigned>(seq),
-                         static_cast<unsigned>(rx.mode),
-                         static_cast<double>(rx.yaw),
-                         static_cast<double>(rx.pitch));
-        }
-
         DUST_LOG_DBG("vision_rx",
                      "seq=%u mode=%u yaw=%.4f(v=%.3f,a=%.3f) pitch=%.4f(v=%.3f,a=%.3f)",
                      static_cast<unsigned>(seq),
@@ -236,7 +222,7 @@ bool thread_init()
  */
 bool thread_start()
 {
-    thread_.Start(Task, DUST_MSEC(2), nullptr, "vision", ThreadFaultConfig{nullptr, nullptr, ThreadFaultPolicy::Isolate, false});
+    thread_.Start(Task, DUST_MSEC(1), nullptr, "vision", ThreadFaultConfig{nullptr, nullptr, ThreadFaultPolicy::Isolate, false});
     return true;
 }
 

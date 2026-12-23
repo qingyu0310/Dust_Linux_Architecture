@@ -43,6 +43,8 @@ struct PitchUpInput
     float imu_pitch   = 0.0f;   // 当前俯仰角 rad
     float pitch_omega = 0.0f;   // 俯仰角速度 rad/s（IMU gyro_y，无电机 4 帧 ZOH 延时）
     float target      = 0.0f;   // 目标俯仰角 rad
+    float vision_vel  = 0.0f;   // 视觉目标角速度前馈 rad/s
+    float vision_acc  = 0.0f;   // 视觉目标角加速度前馈 rad/s²
 };
 
 /**
@@ -70,6 +72,8 @@ public:
         float fric_coulomb = 0.0f;        // 库仑摩擦前馈 N·m
         float fric_viscous = 0.0f;        // 粘性摩擦前馈 N·m/(rad/s)
         float fric_smooth  = 0.5f;        // 库仑摩擦平滑速度尺度 rad/s
+        float ff_vel       = 0.65f;       // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
+        float ff_acc       = 1.0f;        // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
     };
 
     void Init(const Config& config)
@@ -142,7 +146,10 @@ public:
         const float fric    = ((config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(omega / config_.fric_smooth) : 0.0f) + config_.fric_viscous * omega;
         const float ff      = gravity + fric;
 
-        float torque = lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff;
+        const float vel_ff = config_.ff_vel * std::clamp(in.vision_vel, -10.0f, 10.0f);
+        const float acc_ff = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * std::clamp(in.vision_acc, -50.0f, 50.0f) / config_.eso_b0) : 0.0f;
+
+        float torque = lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + vel_ff + acc_ff;
         torque = Clamp(torque);
 
         // 压在限位上还往外推：本拍不出力并清环（含 ESO）
@@ -162,6 +169,17 @@ public:
 
     float LastError()       const { return last_error_; }        // 本拍角度误差 rad（诊断用）
     float LastDisturbance() const { return last_disturbance_; }  // 本拍 ESO 扰动估计 rad/s²（诊断用）
+    void SetFeedforward(float ff_vel, float ff_acc)
+    {
+        if (std::isfinite(ff_vel))
+        {
+            config_.ff_vel = std::clamp(ff_vel, 0.0f, 1.5f);
+        }
+        if (std::isfinite(ff_acc))
+        {
+            config_.ff_acc = std::clamp(ff_acc, 0.0f, 5.0f);
+        }
+    }
 
 private:
     Config                config_ {};           	 	// 静态配置，Init 后不变

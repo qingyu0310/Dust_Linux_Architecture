@@ -91,6 +91,7 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
     yaml_cfg_.Read("small_yaw", "fric_coulomb", 		cfg.small_yaw.fric_coulomb);
     yaml_cfg_.Read("small_yaw", "fric_smooth", 			cfg.small_yaw.fric_smooth);
     yaml_cfg_.Read("small_yaw", "ff_vel", 				cfg.small_yaw.ff_vel);
+    yaml_cfg_.Read("small_yaw", "ff_acc", 				cfg.small_yaw.ff_acc);
 
     // 上 pitch
     ReadMotorBase("up_pitch", cfg.pitch_up.motor);
@@ -113,6 +114,8 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
     yaml_cfg_.Read("up_pitch", "fric_coulomb", 			cfg.pitch_up.fric_coulomb);
     yaml_cfg_.Read("up_pitch", "fric_viscous", 			cfg.pitch_up.fric_viscous);
     yaml_cfg_.Read("up_pitch", "fric_smooth", 			cfg.pitch_up.fric_smooth);
+    yaml_cfg_.Read("up_pitch", "ff_vel", 				cfg.pitch_up.ff_vel);
+    yaml_cfg_.Read("up_pitch", "ff_acc", 				cfg.pitch_up.ff_acc);
 
     // 下 pitch
     ReadMotorBase("down_pitch", cfg.pitch_down.motor);

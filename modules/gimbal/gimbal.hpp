@@ -120,6 +120,18 @@ public:
     void SetDitherDown(float torque_nm);
 
     /**
+     * @brief 设置视觉角速度与角加速度前馈（线程安全）
+     * @param ff 视觉前馈结构体
+     */
+    void SetVisionFeedforward(const VisionFeedforward& ff);
+
+    /**
+     * @brief 在线调整上 pitch / 小 yaw 前馈系数（线程安全，shell var 用）
+     */
+    void SetUpFeedforward(float ff_vel, float ff_acc);
+    void SetSmallYawFeedforward(float ff_vel, float ff_acc);
+
+    /**
      * @brief 单拍：门禁 → 一次性请求 → 任务分发 → 保护 → 日志（不发布、不阻塞）
      * @param feedback 本拍云台反馈
      * @param attitude 本拍姿态解算结果（新鲜度由调用方判断）
@@ -197,8 +209,9 @@ private:
     uint8_t     lift_cmd_             = 1;       	// 1=抬升（45°） 0=下降（0°）
     bool        calib_dirty_          = false;   	// 标定参数已更新，等待线程落盘 YAML
     bool        pending_big_yaw_zero_ = false;   	// 大 yaw 设零单次请求标志（可在 SA 未开时执行）
-    AxisTargets target_               {};
-    AxisDithers dither_               {};
+    AxisTargets       target_               {};
+    AxisDithers       dither_               {};
+    VisionFeedforward vision_ff_            {};
 };
 
 } // namespace modules::gimbal

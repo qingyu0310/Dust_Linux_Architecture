@@ -154,6 +154,7 @@ public:
         float fric_coulomb  = 0.0f;          // 库仑摩擦前馈 N·m
         float fric_smooth   = 0.5f;          // 摩擦平滑速度尺度 rad/s
         float ff_vel        = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
+        float ff_acc        = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
         float ff_react      = 0.0f;          // 小 yaw 反作用力矩前馈系数（0~1，抵消小 yaw 加速反推）
     };
 
@@ -237,10 +238,23 @@ public:
         alg::lqr::Lqr<2, 1>::State state;
         state << error, omega_filt;
 
-        const float torque     = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
+        const float raw_torque = lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither;
+        const float torque     = Clamp(NotchTorque(raw_torque, dt));
         eso_state_.last_torque = torque;
 
         return torque;
+    }
+
+    void SetFeedforward(float ff_vel, float ff_acc)
+    {
+        if (std::isfinite(ff_vel))
+        {
+            config_.ff_vel = std::clamp(ff_vel, 0.0f, 1.5f);
+        }
+        if (std::isfinite(ff_acc))
+        {
+            config_.ff_acc = std::clamp(ff_acc, 0.0f, 5.0f);
+        }
     }
 
     void OnReset()
@@ -257,7 +271,26 @@ private:
     {
         float y = x;
 
-        // 1) 二阶 Biquad 陷波：精准衰减 12.5 Hz 大小 yaw 耦合共振，低频段（0~5 Hz）几乎无相移
+        // 一阶低通：压掉 >40 Hz 的 12-bit 电机速度量化台阶
+        if (config_.omega_lpf_hz > 0.0f && dt > 0.0f)
+        {
+            if (!filter_.lpf_ready)
+            {
+                filter_.lpf_omega = y;
+                filter_.lpf_ready = true;
+            }
+            const float rc    = 1.0f / (6.283185307179586f * config_.omega_lpf_hz);
+            const float alpha = dt / (rc + dt);
+            filter_.lpf_omega += alpha * (y - filter_.lpf_omega);
+            y = filter_.lpf_omega;
+        }
+
+        return y;
+    }
+
+    float NotchTorque(float u, float dt)
+    {
+        // 二阶 Biquad 陷波放在输出力矩出口，避免 Kp/ESO/摩擦前馈继续激励结构共振
         if (config_.notch_hz > 0.0f && config_.notch_q > 0.0f && dt > 0.0f)
         {
             if (!filter_.notch_ready)
@@ -273,26 +306,16 @@ private:
                 filter_.a2          = (1.0f - alpha) * inv_a0;
                 filter_.z1          = 0.0f;
                 filter_.z2          = 0.0f;
-                filter_.lpf_omega   = x;
                 filter_.notch_ready = true;
             }
 
-            const float out = filter_.b0 * y + filter_.z1;
-            filter_.z1      = filter_.b1 * y - filter_.a1 * out + filter_.z2;
-            filter_.z2      = filter_.b2 * y - filter_.a2 * out;
-            y = out;
+            const float out = filter_.b0 * u + filter_.z1;
+            filter_.z1      = filter_.b1 * u - filter_.a1 * out + filter_.z2;
+            filter_.z2      = filter_.b2 * u - filter_.a2 * out;
+            return out;
         }
 
-        // 2) 一阶低通：压掉 >40 Hz 的 12-bit 电机速度量化台阶
-        if (config_.omega_lpf_hz > 0.0f && dt > 0.0f)
-        {
-            const float rc    = 1.0f / (6.283185307179586f * config_.omega_lpf_hz);
-            const float alpha = dt / (rc + dt);
-            filter_.lpf_omega += alpha * (y - filter_.lpf_omega);
-            y = filter_.lpf_omega;
-        }
-
-        return y;
+        return u;
     }
 
     static float Wrap(float rad)
@@ -324,6 +347,7 @@ private:
         float z1          = 0.0f;    // 陷波延迟状态 z1
         float z2          = 0.0f;    // 陷波延迟状态 z2
         float lpf_omega   = 0.0f;    // 角速度一阶低通状态 rad/s
+        bool  lpf_ready   = false;   // 低通状态是否已初始化
         bool  notch_ready = false;   // 陷波器是否已按实测 dt 初始化
     };
 
@@ -352,6 +376,8 @@ struct SmallYawInput
     float target      = 0.0f;   // 目标世界偏航角 rad
     float world_omega = 0.0f;   // 角速度反馈 rad/s（正常模式用 IMU gyro，回零模式用电机角速度）
     float dither      = 0.0f;   // 环内力矩叠加激励 N·m
+    float vision_vel  = 0.0f;   // 视觉目标角速度前馈 rad/s（非零时替代目标差分）
+    float vision_acc  = 0.0f;   // 视觉目标角加速度前馈 rad/s²
 };
 
 /**
@@ -374,6 +400,7 @@ public:
         float fric_coulomb  = 0.0f;          // 零延时库仑摩擦前馈 N·m
         float fric_smooth   = 0.8f;          // 摩擦平滑速度尺度 rad/s
         float ff_vel        = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
+        float ff_acc        = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
     };
 
     void Init(const Config& config)
@@ -451,7 +478,9 @@ public:
             target_vel_.lpf  += alpha * (raw_target_vel - target_vel_.lpf);
         }
 
-        const float ff     = config_.ff_vel * target_vel_.lpf;
+        const float ref_vel = (std::fabs(in.vision_vel) > 1e-4f) ? std::clamp(in.vision_vel, -10.0f, 10.0f) : target_vel_.lpf;
+        const float acc_ff  = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * std::clamp(in.vision_acc, -50.0f, 50.0f) / config_.eso_b0) : 0.0f;
+        const float ff      = config_.ff_vel * ref_vel + acc_ff;
         const float fric   = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
         const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
@@ -465,6 +494,18 @@ public:
         eso_state_.last_torque = torque;
 
         return torque;
+    }
+
+    void SetFeedforward(float ff_vel, float ff_acc)
+    {
+        if (std::isfinite(ff_vel))
+        {
+            config_.ff_vel = std::clamp(ff_vel, 0.0f, 1.5f);
+        }
+        if (std::isfinite(ff_acc))
+        {
+            config_.ff_acc = std::clamp(ff_acc, 0.0f, 5.0f);
+        }
     }
 
     void OnReset()

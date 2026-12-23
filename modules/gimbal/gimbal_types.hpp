@@ -58,6 +58,17 @@ struct AxisDithers
 };
 
 /**
+ * @brief 视觉下发的角速度与角加速度前馈
+ */
+struct VisionFeedforward
+{
+    float yaw_vel   = 0.0f;   // rad/s
+    float yaw_acc   = 0.0f;   // rad/s²
+    float pitch_vel = 0.0f;   // rad/s
+    float pitch_acc = 0.0f;   // rad/s²
+};
+
+/**
  * @brief 单拍输出：四槽力矩 + 命令状态 + 重试请求
  */
 struct TickOutput
@@ -119,8 +130,9 @@ struct TickContext
     motor::Joint small_joint {};
     motor::Joint down_joint  {};
 
-    AxisTargets  targets     {};
-    AxisDithers  dithers     {};
+    AxisTargets       targets     {};
+    AxisDithers       dithers     {};
+    VisionFeedforward vision_ff   {};
 
     float        world_target = 0.0f;
 

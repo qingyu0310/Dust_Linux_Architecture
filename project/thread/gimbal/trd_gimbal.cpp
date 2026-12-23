@@ -48,6 +48,10 @@ static float    target_up_deg_   	  = kPitchUpTargetDeg;     	// 上 pitch 目�
 static float    dither_big_yaw_       = 0.0f;                  	// 大 yaw 环内力矩叠加 N·m
 static float    dither_small_yaw_     = 0.0f;                  	// 小 yaw 环内力矩叠加 N·m
 static float    dither_down_     	  = 0.0f;                  	// 下 pitch 环内力矩叠加 N·m
+static float    up_ff_vel_            = 0.68f;                  // 上 pitch 视觉速度前馈系数（shell 可调）
+static float    up_ff_acc_            = 0.85f;                  // 上 pitch 视觉加速度前馈系数（shell 可调）
+static float    sm_ff_vel_            = 0.70f;                  // 小 yaw 视觉速度前馈系数（shell 可调）
+static float    sm_ff_acc_            = 1.00f;                  // 小 yaw 视觉加速度前馈系数（shell 可调）
 
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
@@ -130,19 +134,33 @@ static init::Thread::TaskResult Task(void* context)
     }
 
     topic::vision::Command vcmd {};
-    if (vision_sub_.TakeLatest(vcmd) == topic::Take::Ok && vcmd.mode != 0 && vcmd.seq != last_vision_seq_)
+    if (vision_sub_.TakeLatest(vcmd) == topic::Take::Ok && vcmd.mode != 0)
     {
-        last_vision_seq_ = vcmd.seq;
+        gimbal_.SetVisionFeedforward(modules::gimbal::VisionFeedforward{
+            vcmd.yaw_vel,
+            vcmd.yaw_acc,
+            vcmd.pitch_vel,
+            vcmd.pitch_acc,
+        });
 
-        const float new_yaw = attitude_cache_.YawRad() + vcmd.yaw;
-        const float new_up  = attitude_cache_.pitch * kDegToRad + vcmd.pitch;
+        if (vcmd.seq != last_vision_seq_)
+        {
+            last_vision_seq_ = vcmd.seq;
 
-        gimbal_.SetTarget(Slot::BigYaw, new_yaw);
-        gimbal_.SetTarget(Slot::UpPitch, new_up);
+            const float new_yaw = attitude_cache_.YawRad() + vcmd.yaw;
+            const float new_up  = attitude_cache_.pitch * kDegToRad + vcmd.pitch;
 
-        std::lock_guard<std::mutex> lock(var_mutex_);
-        target_big_yaw_deg_ = new_yaw / kDegToRad;
-        target_up_deg_      = new_up / kDegToRad;
+            gimbal_.SetTarget(Slot::BigYaw, new_yaw);
+            gimbal_.SetTarget(Slot::UpPitch, new_up);
+
+            std::lock_guard<std::mutex> lock(var_mutex_);
+            target_big_yaw_deg_ = new_yaw / kDegToRad;
+            target_up_deg_      = new_up / kDegToRad;
+        }
+    }
+    else
+    {
+        gimbal_.SetVisionFeedforward(modules::gimbal::VisionFeedforward{});
     }
 
     GimbalManager::Output out {};
@@ -273,6 +291,16 @@ static void SetDitherDown(const debug::VarEntry&, double value, void*)
     gimbal_.SetDitherDown(static_cast<float>(value));
 }
 
+static void SetUpFf(const debug::VarEntry&, double, void*)
+{
+    gimbal_.SetUpFeedforward(up_ff_vel_, up_ff_acc_);
+}
+
+static void SetSmFf(const debug::VarEntry&, double, void*)
+{
+    gimbal_.SetSmallYawFeedforward(sm_ff_vel_, sm_ff_acc_);
+}
+
 /**
  * @brief 初始化：各轴参数 + 初始目标（不使能）
  */
@@ -280,6 +308,14 @@ bool thread_init()
 {
     GimbalManager::Config cfg = kGimbalConfig;
     LoadConfigFromYaml(cfg);
+
+    {
+        std::lock_guard<std::mutex> lock(var_mutex_);
+        up_ff_vel_ = cfg.pitch_up.ff_vel;
+        up_ff_acc_ = cfg.pitch_up.ff_acc;
+        sm_ff_vel_ = cfg.small_yaw.ff_vel;
+        sm_ff_acc_ = cfg.small_yaw.ff_acc;
+    }
 
     if (!gimbal_.Init(cfg))
     {
@@ -331,5 +367,9 @@ REGISTER_SHELL_VAR_NOTIFY("gimbal_target_up",        target_up_deg_,        var_
 REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_big_yaw",   dither_big_yaw_,       var_mutex_, SetDitherBigYaw,   nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_small_yaw", dither_small_yaw_,     var_mutex_, SetDitherSmallYaw, nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_down",      dither_down_,          var_mutex_, SetDitherDown,     nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_vel",        up_ff_vel_,            var_mutex_, SetUpFf,           nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_acc",        up_ff_acc_,            var_mutex_, SetUpFf,           nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_vel",        sm_ff_vel_,            var_mutex_, SetSmFf,           nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_acc",        sm_ff_acc_,            var_mutex_, SetSmFf,           nullptr);
 
 } // namespace thread::gimbal
