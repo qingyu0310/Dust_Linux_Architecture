@@ -30,6 +30,7 @@ void LoadConfigFromYaml(ChassisParams& params)
     }
 
     yaml.Read("chassis", "wheel_radius", params.wheel_radius);
+    yaml.Read("chassis", "chassis_radius", params.chassis_radius);
     yaml.Read("chassis", "v_scale", params.v_scale);
     yaml.Read("chassis", "w_spin", params.w_spin);
     yaml.Read("chassis", "yaw_offset_deg", params.yaw_offset_deg);

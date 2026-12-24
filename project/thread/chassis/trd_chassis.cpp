@@ -23,6 +23,9 @@
 #include "topic/chassis/chassis.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include <algorithm>
+#include <atomic>
+
+std::atomic<float> g_chassis_omega_rad_s { 0.0f };   // 四轮编码器反算底盘角速度 rad/s（供云台前馈读取）
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -229,17 +232,18 @@ static init::Thread::TaskResult Task(void* context)
     }
     else
     {
-        static constexpr float kSqrt2 = 1.41421356f;   // 对角线 → 边投影
+        static constexpr float kInvSqrt2 = 0.70710678f;   // 45° 全向轮投影 cos(45°) = 1/sqrt(2)
 
         // 轮角速度 = 底盘线速度 / 轮半径
-        const float mx = vx / params_.wheel_radius;
-        const float my = vy / params_.wheel_radius;
-        const float wz = spin ? w_limit : 0.0f;
+        const float mx         = vx / params_.wheel_radius;
+        const float my         = vy / params_.wheel_radius;
+        const float wz_chassis = spin ? w_limit : 0.0f;
+        const float wz         = (params_.wheel_radius > 1e-4f) ? (wz_chassis * (params_.chassis_radius / params_.wheel_radius)) : 0.0f;
 
-        target[0] = (-mx + my) * kSqrt2 + wz;
-        target[1] = (-mx - my) * kSqrt2 + wz;
-        target[2] = ( mx - my) * kSqrt2 + wz;
-        target[3] = ( mx + my) * kSqrt2 + wz;
+        target[0] = (-mx + my) * kInvSqrt2 + wz;
+        target[1] = (-mx - my) * kInvSqrt2 + wz;
+        target[2] = ( mx - my) * kInvSqrt2 + wz;
+        target[3] = ( mx + my) * kInvSqrt2 + wz;
 
         for (uint8_t i = 0; i < kMotorCount; ++i)
         {
@@ -260,6 +264,13 @@ static init::Thread::TaskResult Task(void* context)
     Command command {};
     command.Fill(current);
     sub_.Publish(command);
+
+    const float wheel_spin_avg = 0.25f * (feedback.motor[0].omega + feedback.motor[1].omega
+                                        + feedback.motor[2].omega + feedback.motor[3].omega);
+    const float chassis_omega_meas = (params_.chassis_radius > 1e-4f)
+                                         ? (wheel_spin_avg * (params_.wheel_radius / params_.chassis_radius))
+                                         : 0.0f;
+    g_chassis_omega_rad_s.store(chassis_omega_meas, std::memory_order_relaxed);
 
     DUST_LOG_DBG("chassis",
                  "enabled=%u spin=%u rx=%.3f ry=%.3f vx=%.3f vy=%.3f w=%.1f current=%.2f/%.2f/%.2f/%.2f "

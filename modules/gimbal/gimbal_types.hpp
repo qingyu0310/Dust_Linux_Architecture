@@ -134,9 +134,10 @@ struct TickContext
     AxisDithers       dithers     {};
     VisionFeedforward vision_ff   {};
 
-    float        world_target = 0.0f;
+    float        world_target  = 0.0f;
+    float        chassis_omega = 0.0f;
 
-    uint8_t      lift_cmd     = 1;
+    uint8_t      lift_cmd      = 1;
     bool         mode_exited  = false;
     float        dt           = 0.0f;
 };

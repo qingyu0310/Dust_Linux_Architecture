@@ -14,6 +14,7 @@
 #include <cmath>
 #include <Eigen/Dense>
 #include "algorithm/controller/lqr/lqr.hpp"
+#include "algorithm/filter/low_pass/low_pass_filter.hpp"
 #include "algorithm/math/angle.hpp"
 #include "algorithm/observer/eso/eso.hpp"
 #include "modules/motor/dm_motor.hpp"
@@ -36,14 +37,20 @@ public:
 
     void Init(float big_joint, float world_yaw)
     {
-        world_ref_ = Wrap(world_yaw);
-        big_ref_   = Wrap(big_joint);
-        ready_     = true;
+        world_ref_  = Wrap(world_yaw);
+        big_ref_    = Wrap(big_joint);
+        base_ready_ = false;
+        base_lpf_.Reset(0.0f);
+        big_vel_lpf_.Reset(0.0f);
+        ready_      = true;
     }
 
     void Reset()
     {
-        ready_ = false;
+        ready_      = false;
+        base_ready_ = false;
+        base_lpf_.Reset(0.0f);
+        big_vel_lpf_.Reset(0.0f);
     }
 
     bool Ready() const
@@ -73,6 +80,7 @@ public:
         float down_pitch      = 0.0f;    // 下 pitch 关节角 rad
         float dt              = 0.0f;    // 周期 s
         bool  lock_small_zero = false;   // 是否强制锁小 yaw 回零
+        float chassis_omega   = 0.0f;    // 底盘编码器实测自转角速度 rad/s（前馈抵消底盘旋转）
     };
 
     /**
@@ -81,6 +89,7 @@ public:
     struct Output
     {
         float big_target   = 0.0f;   // 大 yaw 目标关节角 rad
+        float big_vel      = 0.0f;   // 大 yaw 参考角速度 rad/s
         float small_target = 0.0f;   // 小 yaw 分配偏移角 rad
         float world_target = 0.0f;   // 世界目标偏航角 rad
     };
@@ -89,8 +98,19 @@ public:
     {
         world_ref_ = Wrap(world_ref_ + in.remote_yaw * kYawRateLimitRad * in.dt);
 
-        // 底盘朝向：IMU 世界角减两轴关节角
-        const float base     = Wrap(in.world_yaw - in.big_joint - in.small_joint);
+        // 底盘朝向：四轮编码器实测角速度直接作为瞬时无滞后前馈，剩余打滑残差经 5 Hz 两级低通平滑修补
+        const float base = Wrap(in.world_yaw - in.big_joint - in.small_joint);
+        if (!base_ready_)
+        {
+            prev_base_  = base;
+            base_ready_ = true;
+        }
+        const float raw_delta_base = Wrap(base - prev_base_);
+        prev_base_                 = base;
+        const float ff_delta_base  = in.chassis_omega * in.dt;
+        const float slip_delta     = Wrap(raw_delta_base - ff_delta_base);
+        const float comp_slip      = base_lpf_.Update(slip_delta, in.dt);
+
         const float body_ref = Wrap(world_ref_ - base);
 
         // 小 yaw 软限随下 pitch 角度线性变化：0° → 0°，≥45° → ±30°；抬升/下降未到位时强制锁 0°
@@ -98,16 +118,17 @@ public:
         const float soft_limit  = kSmallSoftLimitRad * limit_scale;
 
         // 目标需求给到小轴；超出当前动态软限的部分推给大轴参考
-        const float small_required  = Wrap(body_ref - big_ref_);
+        const float pre_big_ref     = Wrap(big_ref_ - ff_delta_base - comp_slip);
+        const float small_required  = Wrap(body_ref - pre_big_ref);
         const float small_allocated = std::clamp(small_required, -soft_limit, soft_limit);
         const float excess          = small_required - small_allocated;
+        const float big_step        = -ff_delta_base - comp_slip + excess;
 
-        if (excess != 0.0f)
-        {
-            big_ref_ = Wrap(big_ref_ + excess);
-        }
+        big_ref_ = Wrap(big_ref_ + big_step);
+        const float raw_extra_vel = (in.dt > 1e-5f) ? ((-comp_slip + excess) / in.dt) : 0.0f;
+        const float big_vel       = -in.chassis_omega + big_vel_lpf_.Update(raw_extra_vel, in.dt);
 
-        return Output { big_ref_, small_allocated, world_ref_ };
+        return Output { big_ref_, big_vel, small_allocated, world_ref_ };
     }
 
 private:
@@ -116,9 +137,13 @@ private:
         return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(rad)));
     }
 
-    float world_ref_ = 0.0f;   // 世界目标角 rad
-    float big_ref_   = 0.0f;   // 大 yaw 参考关节角 rad
-    bool  ready_     = false;  // 是否已用当前姿态初始化
+    float                                    world_ref_  = 0.0f;        // 世界目标角 rad
+    float                                    big_ref_    = 0.0f;        // 大 yaw 参考关节角 rad
+    float                                    prev_base_  = 0.0f;        // 上一拍底盘朝向 rad
+    algorithm::filter::CascadeLowPass<2>     base_lpf_    { 1.0f };     // 打滑残差两级 1 Hz 低通（只修慢漂，避开 3 Hz 机架晃动自激）
+    algorithm::filter::FirstOrderLowPass     big_vel_lpf_ { 12.0f };    // 超限/打滑参考速度 12 Hz 低通（压 9~11 Hz 耦合微振）
+    bool                                     base_ready_  = false;      // 是否已记录上一拍底盘朝向
+    bool  ready_      = false;  // 是否已用当前姿态初始化
 };
 
 /**
@@ -131,6 +156,7 @@ struct BigYawInput
     float big_world_omega    = 0.0f;   // 大 yaw 世界角速度（-gyro_z - small_omega）rad/s
     float small_joint_torque = 0.0f;   // 小 yaw 关节系出力 N·m（用于反作用前馈抵消）
     float dither             = 0.0f;   // 环内力矩叠加激励 N·m
+    float target_vel         = 0.0f;   // 大 yaw 参考角速度 rad/s（由协同器直接给出）
 };
 
 /**
@@ -153,9 +179,13 @@ public:
         float omega_lpf_hz  = 40.0f;         // 速度反馈一阶低通截止频率 Hz（<=0 关闭，压 12-bit 量化台阶）
         float fric_coulomb  = 0.0f;          // 库仑摩擦前馈 N·m
         float fric_smooth   = 0.5f;          // 摩擦平滑速度尺度 rad/s
-        float ff_vel        = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
-        float ff_acc        = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
-        float ff_react      = 0.0f;          // 小 yaw 反作用力矩前馈系数（0~1，抵消小 yaw 加速反推）
+        float ff_vel          = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
+        float ff_acc          = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
+        float ff_react        = 0.0f;          // 小 yaw 反作用力矩前馈系数（0~1，抵消小 yaw 加速反推）
+        float target_vel_max    = 8.0f;          // 目标微分角速度限幅 rad/s
+        float target_vel_lpf_hz = 25.0f;         // 目标微分角速度低通截止频率 Hz
+        float target_acc_max    = 40.0f;         // 目标微分角加速度限幅 rad/s²
+        float target_acc_lpf_hz = 12.0f;         // 目标微分角加速度低通截止频率 Hz
     };
 
     void Init(const Config& config)
@@ -215,24 +245,24 @@ public:
 
         const float omega_filt = FilterOmega(in.big_world_omega, dt);
 
+        const float ref_vel = (config_.target_vel_max > 0.0f)
+                                  ? std::clamp(in.target_vel, -config_.target_vel_max, config_.target_vel_max)
+                                  : in.target_vel;
         if (!target_vel_.ready)
         {
-            target_vel_.prev  = in.target;
-            target_vel_.lpf   = 0.0f;
-            target_vel_.ready = true;
+            target_vel_.prev_vel = ref_vel;
+            target_vel_.ready    = true;
         }
-        float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - target_vel_.prev) / dt : 0.0f;
-        raw_target_vel       = std::clamp(raw_target_vel, -4.0f, 4.0f);
-        target_vel_.prev     = in.target;
-		
-        if (dt > 0.0f)
-        {
-            const float rc    = 1.0f / (6.283185307179586f * 25.0f);
-            const float alpha = dt / (rc + dt);
-            target_vel_.lpf  += alpha * (raw_target_vel - target_vel_.lpf);
-        }
+        const float raw_acc = (dt > 1e-5f) ? (ref_vel - target_vel_.prev_vel) / dt : 0.0f;
+        const float clamped_acc = (config_.target_acc_max > 0.0f)
+                                      ? std::clamp(raw_acc, -config_.target_acc_max, config_.target_acc_max)
+                                      : raw_acc;
+        target_vel_.prev_vel = ref_vel;
+        target_vel_.acc_lpf.SetCutoffHz(config_.target_acc_lpf_hz);
+        const float target_acc = target_vel_.acc_lpf.Update(clamped_acc, dt);
+        const float acc_ff     = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * target_acc / config_.eso_b0) : 0.0f;
 
-        const float ff   =  config_.ff_vel * target_vel_.lpf + config_.ff_react * in.small_joint_torque;
+        const float ff = config_.ff_vel * ref_vel + acc_ff + config_.ff_react * in.small_joint_torque;
         const float fric = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
         alg::lqr::Lqr<2, 1>::State state;
@@ -353,9 +383,9 @@ private:
 
     struct TargetVelState
     {
-        float prev  = 0.0f;    // 上一拍目标角 rad
-        float lpf   = 0.0f;    // 低通后的目标角速度 rad/s
-        bool  ready = false;   // 是否已初始化上一拍目标角
+        float                                prev_vel = 0.0f;    // 上一拍参考角速度 rad/s
+        algorithm::filter::FirstOrderLowPass acc_lpf  { 12.0f }; // 参考角加速度低通 rad/s²
+        bool                                 ready    = false;   // 是否已初始化上一拍速度
     };
 
     Config                config_ {};          // 静态配置，Init 后不变
@@ -399,8 +429,12 @@ public:
         float freeze_div    = 1.0f;          // 停住时 ESO 降频倍数
         float fric_coulomb  = 0.0f;          // 零延时库仑摩擦前馈 N·m
         float fric_smooth   = 0.8f;          // 摩擦平滑速度尺度 rad/s
-        float ff_vel        = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
-        float ff_acc        = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
+        float ff_vel            = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
+        float ff_acc            = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
+        float target_vel_max    = 8.0f;          // 目标微分角速度限幅 rad/s
+        float target_vel_lpf_hz = 20.0f;         // 目标微分角速度低通截止频率 Hz
+        float vision_vel_max    = 10.0f;         // 视觉速度前馈限幅 rad/s
+        float vision_acc_max    = 100.0f;        // 视觉加速度前馈限幅 rad/s²
     };
 
     void Init(const Config& config)
@@ -468,18 +502,27 @@ public:
             target_vel_.ready = true;
         }
         float raw_target_vel = (dt > 1e-5f) ? Wrap(in.target - target_vel_.prev) / dt : 0.0f;
-        raw_target_vel       = std::clamp(raw_target_vel, -8.0f, 8.0f);
+        if (config_.target_vel_max > 0.0f)
+        {
+            raw_target_vel = std::clamp(raw_target_vel, -config_.target_vel_max, config_.target_vel_max);
+        }
         target_vel_.prev     = in.target;
 
-        if (dt > 0.0f)
+        if (dt > 0.0f && config_.target_vel_lpf_hz > 0.0f)
         {
-            const float rc    = 1.0f / (6.283185307179586f * 20.0f);
+            const float rc    = 1.0f / (6.283185307179586f * config_.target_vel_lpf_hz);
             const float alpha = dt / (rc + dt);
             target_vel_.lpf  += alpha * (raw_target_vel - target_vel_.lpf);
         }
+        else
+        {
+            target_vel_.lpf = raw_target_vel;
+        }
 
-        const float ref_vel = (std::fabs(in.vision_vel) > 1e-4f) ? std::clamp(in.vision_vel, -10.0f, 10.0f) : target_vel_.lpf;
-        const float acc_ff  = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * std::clamp(in.vision_acc, -100.0f, 100.0f) / config_.eso_b0) : 0.0f;
+        const float vis_vel = (config_.vision_vel_max > 0.0f) ? std::clamp(in.vision_vel, -config_.vision_vel_max, config_.vision_vel_max) : in.vision_vel;
+        const float vis_acc = (config_.vision_acc_max > 0.0f) ? std::clamp(in.vision_acc, -config_.vision_acc_max, config_.vision_acc_max) : in.vision_acc;
+        const float ref_vel = (std::fabs(in.vision_vel) > 1e-4f) ? vis_vel : target_vel_.lpf;
+        const float acc_ff  = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * vis_acc / config_.eso_b0) : 0.0f;
         const float ff      = config_.ff_vel * ref_vel + acc_ff;
         const float fric   = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 

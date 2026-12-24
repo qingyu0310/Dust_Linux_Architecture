@@ -40,6 +40,7 @@ void NormalCoopTask::Step(TickContext& ctx, GimbalAxes& axes, TickOutput& out)
         ctx.down_joint.position,
         ctx.dt,
         lock_small_zero,
+        ctx.chassis_omega,
     });
     ctx.world_target = coop.world_target;
 
@@ -70,7 +71,7 @@ void NormalCoopTask::Step(TickContext& ctx, GimbalAxes& axes, TickOutput& out)
                                                 ctx.dt);
 
     out.torque[big_yaw]   = axes.big_yaw.Step(ToMotor(ctx.feedback.motor[big_yaw]),
-                                              BigYawInput{ ctx.big_joint.position, coop.big_target, ctx.big_joint.omega, out.torque[small_yaw], ctx.dithers.big_yaw },
+                                              BigYawInput{ ctx.big_joint.position, coop.big_target, ctx.big_joint.omega, out.torque[small_yaw], ctx.dithers.big_yaw, coop.big_vel },
                                               ctx.dt);
 }
 

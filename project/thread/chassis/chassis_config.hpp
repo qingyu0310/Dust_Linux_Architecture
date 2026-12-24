@@ -21,6 +21,7 @@ namespace thread::chassis
 struct ChassisParams
 {
     float wheel_radius        = kWheelRadius;
+    float chassis_radius      = 0.285f;
     float v_scale             = 2.0f;
     float w_spin              = 5.0f;
     float yaw_offset_deg      = 0.0f;

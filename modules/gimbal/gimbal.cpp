@@ -123,6 +123,13 @@ void GimbalManager::SetVisionFeedforward(const VisionFeedforward& ff)
     vision_ff_ = ff;
 }
 
+void GimbalManager::SetChassisOmega(float omega_rad_s)
+{
+    std::lock_guard<std::mutex> lock(control_mutex_);
+
+    chassis_omega_ = std::isfinite(omega_rad_s) ? omega_rad_s : 0.0f;
+}
+
 void GimbalManager::SetUpFeedforward(float ff_vel, float ff_acc)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
@@ -260,13 +267,15 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     AxisTargets       targets {};
     AxisDithers       dithers {};
     VisionFeedforward vision_ff {};
+    float             chassis_omega = 0.0f;
     {
         std::lock_guard<std::mutex> lock(control_mutex_);
-        shell_cmd = shell_cmd_;
-        lift_cmd  = lift_cmd_;
-        targets   = target_;
-        dithers   = dither_;
-        vision_ff = vision_ff_;
+        shell_cmd     = shell_cmd_;
+        lift_cmd      = lift_cmd_;
+        targets       = target_;
+        dithers       = dither_;
+        vision_ff     = vision_ff_;
+        chassis_omega = chassis_omega_;
     }
 
     const uint8_t up   = static_cast<uint8_t>(Slot::UpPitch);
@@ -284,6 +293,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         dithers,
         vision_ff,
         0.0f,
+        chassis_omega,
         lift_cmd,
         false,
         dt,

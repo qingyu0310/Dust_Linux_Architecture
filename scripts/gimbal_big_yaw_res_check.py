@@ -169,7 +169,7 @@ def top_peaks(freqs: list[float], amps: list[float], k: int = 5, min_sep_hz: flo
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="大 yaw 震动 / 机械共振频谱诊断")
-    ap.add_argument("--dur", type=float, default=8.0, help="采集时长（秒，默认 8）")
+    ap.add_argument("--dur", type=float, default=15.0, help="采集时长（秒，默认 15）")
     ap.add_argument("--sock", default="/tmp/dust.sock", help="IPC socket 路径")
     ap.add_argument("--log", default="/tmp/dust.log", help="日志文件路径")
     ap.add_argument("--max-freq", type=float, default=80.0, help="频谱上限 Hz（默认 80）")

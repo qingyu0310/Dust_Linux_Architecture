@@ -126,6 +126,11 @@ public:
     void SetVisionFeedforward(const VisionFeedforward& ff);
 
     /**
+     * @brief 设置底盘自转角速度前馈（rad/s，线程安全）
+     */
+    void SetChassisOmega(float omega_rad_s);
+
+    /**
      * @brief 在线调整上 pitch / 小 yaw 前馈系数（线程安全，shell var 用）
      */
     void SetUpFeedforward(float ff_vel, float ff_acc);
@@ -212,6 +217,7 @@ private:
     AxisTargets       target_               {};
     AxisDithers       dither_               {};
     VisionFeedforward vision_ff_            {};
+    float             chassis_omega_        = 0.0f;
 };
 
 } // namespace modules::gimbal

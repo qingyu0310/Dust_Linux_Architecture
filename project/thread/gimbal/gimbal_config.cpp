@@ -70,7 +70,12 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
     yaml_cfg_.Read("big_yaw", "fric_coulomb", 			cfg.big_yaw.fric_coulomb);
     yaml_cfg_.Read("big_yaw", "fric_smooth", 			cfg.big_yaw.fric_smooth);
     yaml_cfg_.Read("big_yaw", "ff_vel", 				cfg.big_yaw.ff_vel);
+    yaml_cfg_.Read("big_yaw", "ff_acc", 				cfg.big_yaw.ff_acc);
     yaml_cfg_.Read("big_yaw", "ff_react", 				cfg.big_yaw.ff_react);
+    yaml_cfg_.Read("big_yaw", "target_vel_max", 		cfg.big_yaw.target_vel_max);
+    yaml_cfg_.Read("big_yaw", "target_vel_lpf_hz", 		cfg.big_yaw.target_vel_lpf_hz);
+    yaml_cfg_.Read("big_yaw", "target_acc_max", 		cfg.big_yaw.target_acc_max);
+    yaml_cfg_.Read("big_yaw", "target_acc_lpf_hz", 		cfg.big_yaw.target_acc_lpf_hz);
 
     // 小 yaw
     ReadMotorBase("small_yaw", cfg.small_yaw.motor);
@@ -92,6 +97,10 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
     yaml_cfg_.Read("small_yaw", "fric_smooth", 			cfg.small_yaw.fric_smooth);
     yaml_cfg_.Read("small_yaw", "ff_vel", 				cfg.small_yaw.ff_vel);
     yaml_cfg_.Read("small_yaw", "ff_acc", 				cfg.small_yaw.ff_acc);
+    yaml_cfg_.Read("small_yaw", "target_vel_max", 		cfg.small_yaw.target_vel_max);
+    yaml_cfg_.Read("small_yaw", "target_vel_lpf_hz", 	cfg.small_yaw.target_vel_lpf_hz);
+    yaml_cfg_.Read("small_yaw", "vision_vel_max", 		cfg.small_yaw.vision_vel_max);
+    yaml_cfg_.Read("small_yaw", "vision_acc_max", 		cfg.small_yaw.vision_acc_max);
 
     // 上 pitch
     ReadMotorBase("up_pitch", cfg.pitch_up.motor);

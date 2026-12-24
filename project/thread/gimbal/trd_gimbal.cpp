@@ -12,6 +12,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include "Init_entry.hpp"
@@ -22,6 +23,8 @@
 #include "topic/vision/vision.hpp"
 #include "trd_gimbal.hpp"
 #include "var.hpp"
+
+extern std::atomic<float> g_chassis_omega_rad_s;
 
 namespace thread::gimbal
 {
@@ -162,6 +165,8 @@ static init::Thread::TaskResult Task(void* context)
     {
         gimbal_.SetVisionFeedforward(modules::gimbal::VisionFeedforward{});
     }
+
+    gimbal_.SetChassisOmega(g_chassis_omega_rad_s.load(std::memory_order_relaxed));
 
     GimbalManager::Output out {};
     gimbal_.Tick(feedback_cache_, attitude_cache_, dt, out);
