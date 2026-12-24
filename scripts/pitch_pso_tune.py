@@ -202,91 +202,97 @@ def simulate_pitch_loop(
     eso_b0_cfg: float,
     dt: float = 0.001,
 ) -> tuple[float, float, float, float]:
-    """仿真 2.7 Hz 正弦自瞄工况（±5°, 2.7 Hz），返回 (score, rms_deg, max_deg, overshoot_pct)。"""
+    """仿真 2.7 Hz ±5° 跟踪（含传感器噪声与物理滞后）+ 5°阶跃超调检验。"""
     kp, kd, ff_vel, ff_acc, eso_bw = params
 
-    # 仿真 2.5 s (2500 步)，前 0.5 s 热身，后 2.0 s 评估
-    n_steps = 2500
-    warmup = 500
-    amp = 5.0 * DEG_TO_RAD
-    w_sig = 2.0 * math.pi * 2.7  # 2.7 Hz 高机动自瞄目标
+    def run_case(is_step: bool) -> tuple[float, float, float, float]:
+        n_steps = 1500 if is_step else 2500
+        warmup = 100 if is_step else 500
+        amp = 5.0 * DEG_TO_RAD
+        w_sig = 2.0 * math.pi * 2.7
 
-    theta = 0.0
-    omega = 0.0
-    z1 = 0.0
-    z2 = 0.0
-    z3 = 0.0
-    last_u = 0.0
-    tau_buf = [0.0] * (lag_frames + 1)
+        theta = 0.0
+        omega = 0.0
+        z1 = 0.0
+        z2 = 0.0
+        z3 = 0.0
+        last_u = 0.0
+        tau_buf = [0.0] * (lag_frames + 1)
+        rng = random.Random(123)
 
-    beta1 = 3.0 * eso_bw
-    beta2 = 3.0 * eso_bw * eso_bw
-    beta3 = eso_bw * eso_bw * eso_bw
+        beta1 = 3.0 * eso_bw
+        beta2 = 3.0 * eso_bw * eso_bw
+        beta3 = eso_bw * eso_bw * eso_bw
 
-    errs_deg: list[float] = []
-    max_theta_abs = 0.0
-    prev_tau = 0.0
-    flips = 0
+        errs_deg: list[float] = []
+        max_theta_abs = 0.0
+        prev_tau = 0.0
+        dtau_sq = 0.0
 
-    for k in range(n_steps):
-        t = k * dt
-        ref_pos = amp * math.sin(w_sig * t)
-        ref_vel = amp * w_sig * math.cos(w_sig * t)
-        ref_acc = -amp * w_sig * w_sig * math.sin(w_sig * t)
+        for k in range(n_steps):
+            t = k * dt
+            if is_step:
+                ref_pos = amp if k >= warmup else 0.0
+                ref_vel = 0.0
+                ref_acc = 0.0
+            else:
+                ref_pos = amp * math.sin(w_sig * t)
+                ref_vel = amp * w_sig * math.cos(w_sig * t)
+                ref_acc = -amp * w_sig * w_sig * math.sin(w_sig * t)
 
-        # ESO 3 阶更新
-        e_eso = z1 - theta
-        z1 += dt * (z2 - beta1 * e_eso)
-        z2 += dt * (z3 - beta2 * e_eso + eso_b0_cfg * last_u)
-        z3 += dt * (-beta3 * e_eso)
+            theta_meas = theta + rng.gauss(0.0, 0.02 * DEG_TO_RAD)
+            omega_meas = omega + rng.gauss(0.0, 0.004)
 
-        # 模拟视觉 MPC measured_state: 目标点超前于当前轨，同时受测量噪声与速度前瞻耦合
-        target_cmd = ref_pos + tau_p * omega - tau_p * ref_vel * 0.3
-        v_vis = ref_vel
-        a_vis = max(-50.0, min(50.0, ref_acc))
+            e_eso = z1 - theta_meas
+            z1 += dt * (z2 - beta1 * e_eso)
+            z2 += dt * (z3 - beta2 * e_eso + eso_b0_cfg * last_u)
+            z3 += dt * (-beta3 * e_eso)
 
-        err = theta - target_cmd
-        u_cmd = (
-            -kp * err
-            - kd * omega
-            - z3 / eso_b0_cfg
-            + ff_vel * v_vis
-            + ff_acc * a_vis / eso_b0_cfg
-        )
-        u_cmd = max(-7.0, min(7.0, u_cmd))
-        last_u = u_cmd
+            target_cmd = ref_pos + tau_p * omega_meas
+            v_vis = ref_vel
+            a_vis = max(-50.0, min(50.0, ref_acc))
 
-        # 物理滞后队列
-        tau_buf.append(u_cmd)
-        tau_act = tau_buf.pop(0)
+            err = theta_meas - target_cmd
+            u_cmd = (
+                -kp * err
+                - kd * omega_meas
+                - z3 / eso_b0_cfg
+                + ff_vel * v_vis
+                + ff_acc * a_vis / eso_b0_cfg
+            )
+            u_cmd = max(-7.0, min(7.0, u_cmd))
+            last_u = u_cmd
 
-        # 真实物理对象（b0_eff）+ 轻微未建模重力/阶跃扰动（1.5s 处加 0.2 N·m 脉冲检验阻尼）
-        dist = 0.07 * math.cos(theta) + (0.25 if 1500 <= k < 1560 else 0.0)
-        alpha = b0_eff * (tau_act - dist)
-        omega += alpha * dt
-        theta += omega * dt
+            tau_buf.append(u_cmd)
+            tau_act = tau_buf.pop(0)
 
-        if k >= warmup:
-            e_true = (theta - ref_pos) * RAD_TO_DEG
-            errs_deg.append(e_true)
-            max_theta_abs = max(max_theta_abs, abs(theta))
-            if u_cmd * prev_tau < 0.0:
-                flips += 1
-        prev_tau = u_cmd
+            dist = 0.07 * math.cos(theta)
+            alpha = b0_eff * (tau_act - dist)
+            omega += alpha * dt
+            theta += omega * dt
 
-    rms_deg = math.sqrt(statistics.fmean(e * e for e in errs_deg))
-    max_deg = max(abs(e) for e in errs_deg)
-    overshoot_pct = max(0.0, (max_theta_abs - amp) / amp * 100.0)
-    flips_per_s = flips / ((n_steps - warmup) * dt)
+            if k >= warmup:
+                errs_deg.append((theta - ref_pos) * RAD_TO_DEG)
+                max_theta_abs = max(max_theta_abs, abs(theta))
+                dtau = u_cmd - prev_tau
+                dtau_sq += dtau * dtau
+            prev_tau = u_cmd
 
-    # 强制保留足够等效阻尼 (zeta_eff >= 0.50)，防止在 11 ms 物理滞后下自激
+        cnt = n_steps - warmup
+        rms = math.sqrt(statistics.fmean(e * e for e in errs_deg))
+        mx = max(abs(e) for e in errs_deg)
+        os_pct = max(0.0, (max_theta_abs - amp) / amp * 100.0)
+        dtau_rms = math.sqrt(dtau_sq / max(1, cnt))
+        return (rms, mx, os_pct, dtau_rms)
+
+    rms_s, max_s, os_s, dtau_s = run_case(False)
+    rms_st, _, os_st, _ = run_case(True)
+
     c_net = -kd + ff_vel + kp * tau_p
-    wn = math.sqrt(kp * b0_eff)
-    zeta_eff = (-c_net * b0_eff) / (2.0 * wn)
-    damp_penalty = 6.0 * max(0.0, 0.50 - zeta_eff)
+    stab_penalty = 8.0 * max(0.0, c_net + 0.15)
 
-    score = rms_deg + 0.45 * max_deg + 0.03 * overshoot_pct + 0.01 * max(0.0, flips_per_s - 12.0) + damp_penalty
-    return (score, rms_deg, max_deg, overshoot_pct)
+    score = rms_s + 0.35 * max_s + 0.04 * max(os_s, os_st) + 0.8 * dtau_s + 0.3 * rms_st + stab_penalty
+    return (score, rms_s, max_s, max(os_s, os_st))
 
 
 def save_to_yaml(yaml_path: str, kp: float, kd: float, ff_vel: float, ff_acc: float, eso_bw: float) -> None:

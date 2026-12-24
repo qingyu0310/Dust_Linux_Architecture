@@ -479,7 +479,7 @@ public:
         }
 
         const float ref_vel = (std::fabs(in.vision_vel) > 1e-4f) ? std::clamp(in.vision_vel, -10.0f, 10.0f) : target_vel_.lpf;
-        const float acc_ff  = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * std::clamp(in.vision_acc, -50.0f, 50.0f) / config_.eso_b0) : 0.0f;
+        const float acc_ff  = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * std::clamp(in.vision_acc, -100.0f, 100.0f) / config_.eso_b0) : 0.0f;
         const float ff      = config_.ff_vel * ref_vel + acc_ff;
         const float fric   = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
