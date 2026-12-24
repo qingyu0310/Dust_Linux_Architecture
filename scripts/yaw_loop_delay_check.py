@@ -329,7 +329,34 @@ def main() -> int:
             print(f"  SHM 主峰频率  : r2v.yaw_vel={f_ryv:.2f}Hz({a_ryv:.1f}°/s) | v2r.yaw={f_vy:.2f}Hz({a_vy:.2f}°) | v2r.yaw_vel={f_vyv:.2f}Hz({a_vyv:.1f}°/s) | v2r.yaw_acc={f_vya:.2f}Hz({a_vya:.1f}rad/s²)")
 
             lag_yv, r_yv_xc = xcorr_lag_ms(r_yv, v_yv)
-            print(f"  r2v.yv -> v2r.yv 互相关 : lag={lag_yv:+d} ms (r={r_yv_xc:+.3f})")
+            std_vyv = float(np.std(v_yv))
+            std_ryv = float(np.std(r_yv))
+            gain_rms = (std_ryv / std_vyv) if std_vyv > 1e-6 else 0.0
+            gain_db = 20.0 * math.log10(max(gain_rms, 1e-6))
+            print(
+                f"  r2v.yv -> v2r.yv 互相关 : lag={lag_yv:+d} ms (r={r_yv_xc:+.3f}) | "
+                f"总速度增益={gain_rms:.3f} ({gain_db:+.1f} dB, std: r2v={std_ryv:.2f} vs v2r={std_vyv:.2f} °/s)"
+            )
+
+            # 分频段闭环速度增益 G(f) = |r2v.yaw_vel(f)| / |v2r.yaw_vel(f)|
+            amp_ryv = np.abs(sp_ryv) * 2.0 / len(grid)
+            amp_vyv = np.abs(sp_vyv) * 2.0 / len(grid)
+            bands = [(1.0, 2.5), (2.5, 5.0), (5.0, 9.0), (9.0, 15.0)]
+            band_strs: list[str] = []
+            for f_lo, f_hi in bands:
+                bmask = (freqs_s >= f_lo) & (freqs_s < f_hi)
+                if not np.any(bmask):
+                    continue
+                sub = np.flatnonzero(bmask)
+                kb = int(sub[np.argmax(amp_vyv[sub])])
+                pv = float(amp_vyv[kb])
+                rv = float(amp_ryv[kb])
+                if pv > 0.5:
+                    g = rv / pv
+                    gdb = 20.0 * math.log10(max(g, 1e-6))
+                    band_strs.append(f"{freqs_s[kb]:.2f}Hz: {g:.3f}({gdb:+.1f}dB, {rv:.1f}/{pv:.1f}°/s)")
+            if band_strs:
+                print("  分频段速度增益 G(f)   : " + " | ".join(band_strs))
 
             # 在主峰频率（以 v2r.yaw_acc 或 v2r.yaw_vel 能量最强者为准）算相位差
             f_ref = f_vya if a_vya > 5.0 else f_ryv
