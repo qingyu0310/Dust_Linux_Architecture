@@ -164,7 +164,7 @@ bool ImuManager::Start()
         return false;
     }
 
-    thread_.Start(Task, DUST_MSEC(kPeriodMs), this, "imu", ThreadFaultConfig{nullptr, nullptr, ThreadFaultPolicy::Recover, false});
+    thread_.Start(Task, DUST_MSEC(0), this, "imu", ThreadFaultConfig{nullptr, nullptr, ThreadFaultPolicy::Recover, false});
 
     return true;
 }
@@ -180,9 +180,9 @@ init::Thread::TaskResult ImuManager::Task(void* context)
 
     topic::imu::Raw raw {};
 
-    if (self->sub_.TakeLatest(raw) != topic::Take::Ok)
+    if (!self->sub_.Wait(raw, std::chrono::milliseconds(10)))
     {
-        return init::Thread::TaskResult::Continue;   // 没有原始数据，本拍不解算
+        return init::Thread::TaskResult::Continue;   // 超时无新帧，返回外层检查停止标志
     }
 
     self->Solve(raw);
