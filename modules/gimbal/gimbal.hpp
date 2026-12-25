@@ -56,6 +56,7 @@ public:
         static constexpr uint8_t LiftUp         = 2;     // 抬升（下 pitch → 45°，需小 yaw 在零位）
         static constexpr uint8_t LiftDown       = 3;     // 下降（下 pitch → 0°，需小 yaw 在零位）
         static constexpr uint8_t BigYawZero     = 4;     // 将当前大 yaw 电机角设为零点并回空闲
+        static constexpr uint8_t UpPitchZero    = 5;     // 将当前上 pitch 电机角设为零点并回空闲
 
         static constexpr uint8_t DownPitchCalib = 252;   // 下 pitch 碰限位标定（最低=0°）
         static constexpr uint8_t SoloBigYaw     = 253;   // 锁小 yaw 单测大 yaw（辨识用）
@@ -70,6 +71,7 @@ public:
     {
         float big_yaw_zero_deg    = 0.0f;    // 大 yaw 零位 deg
         float small_yaw_zero_deg  = 0.0f;    // 小 yaw 零位 deg
+        float up_pitch_zero_deg   = 0.0f;    // 上 pitch 零位 deg
         float down_pitch_zero_deg = 0.0f;    // 下 pitch 零位 deg
         float down_pitch_min_deg  = 0.0f;    // 下 pitch 下限 deg
         float down_pitch_max_deg  = 64.0f;   // 下 pitch 上限 deg
@@ -192,6 +194,7 @@ public:
 private:
     void ResetAll();
     void ConsumeBigYawZeroRequest(const topic::gimbal::Feedback& feedback);
+    void ConsumeUpPitchZeroRequest(const topic::gimbal::Feedback& feedback);
     bool CleanupInactiveModes(uint8_t shell_cmd);
     void FinishCalibCommand(uint8_t expected_cmd, bool reset_coop, bool calib_dirty, bool reset_down_target);
     void LogTickDebug(const TickContext& ctx, const Output& out) const;
@@ -214,7 +217,8 @@ private:
     uint8_t     shell_cmd_            = 0;       	// 当前命令（见 Cmd）
     uint8_t     lift_cmd_             = 1;       	// 1=抬升（45°） 0=下降（0°）
     bool        calib_dirty_          = false;   	// 标定参数已更新，等待线程落盘 YAML
-    bool        pending_big_yaw_zero_ = false;   	// 大 yaw 设零单次请求标志（可在 SA 未开时执行）
+    bool        pending_big_yaw_zero_  = false;   	// 大 yaw 设零单次请求标志（可在 SA 未开时执行）
+    bool        pending_up_pitch_zero_ = false;   	// 上 pitch 设零单次请求标志（可在 SA 未开/失能时执行）
     AxisTargets       target_               {};
     AxisDithers       dither_               {};
     VisionFeedforward vision_ff_            {};

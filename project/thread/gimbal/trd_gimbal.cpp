@@ -59,7 +59,7 @@ static float    sm_ff_acc_            = 1.00f;                  // 小 yaw 视�
 
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
-static uint8_t  shell_cmd_  = 0;                                // 0=正常 1=失能 2=抬升 3=下降 4=大yaw设零 252~255=标定/辨识
+static uint8_t  shell_cmd_  = 0;                                // 0=正常 1=失能 2=抬升 3=下降 4=大yaw设零 5=上pitch设零 252~255=标定/辨识
 
 static std::mutex var_mutex_;
 static bool       have_last_tick_ = false;                  	// 是否已有上一拍

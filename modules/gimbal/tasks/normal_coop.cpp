@@ -11,6 +11,7 @@
 #include "modules/gimbal/tasks/normal_coop.hpp"
 
 #include <cmath>
+#include "algorithm/math/angle.hpp"
 
 namespace modules::gimbal
 {
@@ -20,7 +21,10 @@ void NormalCoopTask::Step(TickContext& ctx, GimbalAxes& axes, TickOutput& out)
     const uint8_t big_yaw   = static_cast<uint8_t>(Slot::BigYaw);
     const uint8_t small_yaw = static_cast<uint8_t>(Slot::SmallYaw);
 
-    const float world_yaw = ctx.attitude.YawRad();
+    // 临时编码器闭环：规避异常 ICM-42688P-HXY IMU（换芯片后可切回 ctx.attitude.YawRad() / gyro[2]）
+    const float world_yaw = static_cast<float>(algorithm::math::normalize_radian_pm_pi(
+        static_cast<double>(ctx.big_joint.position + ctx.small_joint.position)));
+    const float world_omega = ctx.big_joint.omega + ctx.small_joint.omega;
 
     if (ctx.mode_exited || !yaw_coop_.Ready())
     {
@@ -67,7 +71,7 @@ void NormalCoopTask::Step(TickContext& ctx, GimbalAxes& axes, TickOutput& out)
     }
 
     out.torque[small_yaw] = axes.small_yaw.Step(ToMotor(ctx.feedback.motor[small_yaw]),
-                                                SmallYawInput{ world_yaw, ctx.world_target, ctx.attitude.gyro[2], ctx.dithers.small_yaw, ctx.vision_ff.yaw_vel, ctx.vision_ff.yaw_acc },
+                                                SmallYawInput{ world_yaw, ctx.world_target, world_omega, ctx.dithers.small_yaw, ctx.vision_ff.yaw_vel, ctx.vision_ff.yaw_acc },
                                                 ctx.dt);
 
     out.torque[big_yaw]   = axes.big_yaw.Step(ToMotor(ctx.feedback.motor[big_yaw]),

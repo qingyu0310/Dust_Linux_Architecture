@@ -28,16 +28,16 @@ namespace debug::logproc
 namespace
 {
 
-std::mutex          reg_mutex_;             // 仅保护 DBG 注册表（查找/创建/选中），绝不跨 I/O 持有
-std::mutex          io_mutex_;              // 仅保护终端输出与行编辑（shell 泵 / Flush / 启动期直发）
-DebugSourceRegistry dbg_ {};                // DBG 源注册表（名字、选中、遍历）
-TxFrameQueue        txq_ {};                // 三档优先级无锁 MPSC 环形帧队列
-LogTransport        pump_ {};               // 终端输出后端（只写字节）
-LogEditor           editor_ {};             // 终端行编辑（光标、重绘、原始终端模式）
-int                 wake_fd_ = -1;          // 发送泵唤醒描述符；Init 创建，-1 表示不可用
-std::atomic<bool>   shell_own_      {false}; // shell 已接管发送；启动早期为 false，调用点直发
-std::atomic<bool>   supports_color_ {false}; // 缓存 isatty(STDERR_FILENO)，免锁读取
-std::atomic<bool>   wake_pending_   {false}; // 唤醒合并标记，减少 eventfd write 系统调用
+std::mutex          reg_mutex_;             		// 仅保护 DBG 注册表（查找/创建/选中），绝不跨 I/O 持有
+std::mutex          io_mutex_;              		// 仅保护终端输出与行编辑（shell 泵 / Flush / 启动期直发）
+DebugSourceRegistry dbg_ {};                		// DBG 源注册表（名字、选中、遍历）
+TxFrameQueue        txq_ {};                		// 三档优先级无锁 MPSC 环形帧队列
+LogTransport        pump_ {};               		// 终端输出后端（只写字节）
+LogEditor           editor_ {};             		// 终端行编辑（光标、重绘、原始终端模式）
+int                 wake_fd_ = -1;          		// 发送泵唤醒描述符；Init 创建，-1 表示不可用
+std::atomic<bool>   shell_own_      {false}; 		// shell 已接管发送；启动早期为 false，调用点直发
+std::atomic<bool>   supports_color_ {false}; 		// 缓存 isatty(STDERR_FILENO)，免锁读取
+std::atomic<bool>   wake_pending_   {false}; 		// 唤醒合并标记，减少 eventfd write 系统调用
 
 void DrainLocked();
 void Drain();

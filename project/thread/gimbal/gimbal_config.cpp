@@ -166,6 +166,7 @@ void SaveCalibToYaml(const GimbalManager::CalibData& calib)
 {
     yaml_cfg_.Set("big_yaw",    "zero_offset_deg",  Round2(calib.big_yaw_zero_deg));
     yaml_cfg_.Set("small_yaw",  "zero_offset_deg",  Round2(calib.small_yaw_zero_deg));
+    yaml_cfg_.Set("up_pitch",   "zero_offset_deg",  Round2(calib.up_pitch_zero_deg));
     yaml_cfg_.Set("down_pitch", "zero_offset_deg",  Round2(calib.down_pitch_zero_deg));
     yaml_cfg_.Set("down_pitch", "position_min_deg", Round2(calib.down_pitch_min_deg));
     yaml_cfg_.Set("down_pitch", "position_max_deg", Round2(calib.down_pitch_max_deg));

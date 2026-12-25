@@ -411,6 +411,15 @@ bool NeedOtaUpdateForApp(uint32_t mcu_fw_version, uint32_t mcu_git_hash, FlashSo
         return false;
     }
 
+    // 未知来源（src=0，如新板调试器直烧）或 dirty 开发固件：禁止自动 OTA 覆盖调试环境
+    const bool is_dirty = ((mcu_fw_version >> 24) & 0xffu) != 0;
+    if (flash_source == FlashSource::Unknown || is_dirty)
+    {
+        DUST_LOG_WRN("ecat: auto-OTA skipped for debugger/dirty firmware (src=%u dirty=%u)",
+                     static_cast<unsigned>(flash_source), is_dirty ? 1u : 0u);
+        return false;
+    }
+
     // 本地已有已确认烧录记录：CRC32 与下位机版本指纹均一致则跳过；新 Release 或更换旧板子则升级
     if (fw_.has_flashed && fw_.crc32 == fw_.flashed_crc32)
     {

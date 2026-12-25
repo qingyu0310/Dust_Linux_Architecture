@@ -61,6 +61,13 @@ void GimbalManager::SetShellCmd(uint8_t cmd)
         return;
     }
 
+    if (cmd == Cmd::UpPitchZero)
+    {
+        pending_up_pitch_zero_ = true;
+        shell_cmd_             = Cmd::Normal;
+        return;
+    }
+
     shell_cmd_ = cmd;
 }
 
@@ -191,6 +198,45 @@ void GimbalManager::ConsumeBigYawZeroRequest(const topic::gimbal::Feedback& feed
                  static_cast<double>(old_zero * kRadToDeg));
 }
 
+void GimbalManager::ConsumeUpPitchZeroRequest(const topic::gimbal::Feedback& feedback)
+{
+    bool do_zero = false;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (pending_up_pitch_zero_)
+        {
+            pending_up_pitch_zero_ = false;
+            do_zero                = true;
+        }
+    }
+    if (!do_zero)
+    {
+        return;
+    }
+
+    const motor::Feedback up_raw = ToMotor(feedback.motor[static_cast<uint8_t>(Slot::UpPitch)]);
+    if (!std::isfinite(up_raw.position))
+    {
+        return;
+    }
+
+    const float old_zero = pitch_up_.ZeroOffset();
+    const float new_zero = pitch_up_.ToJoint(motor::Feedback{ motor::State::Enabled, up_raw.position, 0.0f, 0.0f }).position + old_zero;
+    pitch_up_.SetZeroOffset(new_zero);
+    pitch_up_.Reset();
+    calib_dirty_ = true;
+
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        target_.up = 0.0f;
+    }
+
+    DUST_LOG_INF("up_pitch zero set: raw=%.2f deg -> new zero_offset=%.2f deg (old=%.2f deg)",
+                 static_cast<double>(up_raw.position * kRadToDeg),
+                 static_cast<double>(new_zero * kRadToDeg),
+                 static_cast<double>(old_zero * kRadToDeg));
+}
+
 bool GimbalManager::CleanupInactiveModes(uint8_t shell_cmd)
 {
     bool mode_exited = false;
@@ -268,6 +314,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     out = Output {};
 
     ConsumeBigYawZeroRequest(feedback);
+    ConsumeUpPitchZeroRequest(feedback);
 
     uint8_t           shell_cmd = 0;
     uint8_t           lift_cmd  = 1;
@@ -374,8 +421,10 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     {
         out.torque[down] = pitch_down_.Step(down_raw, PitchDownInput{ ctx.targets.down, ctx.dithers.down }, ctx.dt);
     }
+    // 临时编码器闭环：规避异常 ICM-42688P-HXY IMU（换芯片后可切回 attitude.pitch / attitude.gyro[1]）
+    const motor::Joint up_joint = pitch_up_.ToJoint(ToMotor(feedback.motor[up]));
     out.torque[up]      = pitch_up_.Step(ToMotor(feedback.motor[up]),
-                                         PitchUpInput{ attitude.pitch * kDegToRad, attitude.gyro[1], ctx.targets.up, ctx.vision_ff.pitch_vel, ctx.vision_ff.pitch_acc },
+                                         PitchUpInput{ up_joint.position, up_joint.omega, ctx.targets.up, ctx.vision_ff.pitch_vel, ctx.vision_ff.pitch_acc },
                                          ctx.dt);
     out.down_pitch_done = pitch_down_.Reached(ctx.down_joint, (ctx.lift_cmd != 0) ? (45.0f * kDegToRad) : 0.0f);
 
@@ -407,6 +456,7 @@ GimbalManager::CalibData GimbalManager::GetCalib() const
     return CalibData {
         big_yaw_.ZeroOffset()    * kRadToDeg,
         small_yaw_.ZeroOffset()  * kRadToDeg,
+        pitch_up_.ZeroOffset()   * kRadToDeg,
         pitch_down_.ZeroOffset() * kRadToDeg,
         pitch_down_.MinPosition() * kRadToDeg,
         pitch_down_.MaxPosition() * kRadToDeg,
