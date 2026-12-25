@@ -57,8 +57,8 @@ up_pitch:
   fric_coulomb: 0.24
   fric_viscous: 0.00
   fric_smooth: 0.40
-  ff_vel: 0.72
-  ff_acc: 1.50
+  ff_vel: 0.64
+  ff_acc: 1.20
   ff_lead_ms: 0.0
 down_pitch:
   direction: -1.0

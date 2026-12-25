@@ -206,8 +206,8 @@ private:
     float                 last_disturbance_ = 0.0f;  	// 本拍 ESO 扰动估计（诊断）
     bool                  eso_ready_        = false; 	// ESO 是否已按实测 dt 初始化
     float                 standstill_div_   = 0.0f;  	// 停住时的降频计数
-    algorithm::filter::FirstOrderLowPass vis_vel_lpf_ {12.0f}; // 视觉速度前馈低通（滤除 28 Hz 耦合噪声）
-    algorithm::filter::FirstOrderLowPass vis_acc_lpf_ {10.0f}; // 视觉加速度前馈低通（切断 28 Hz 正反馈）
+    algorithm::filter::FirstOrderLowPass vis_vel_lpf_ {12.0f}; // 视觉速度前馈低通（滤除高频耦合噪声）
+    algorithm::filter::FirstOrderLowPass vis_acc_lpf_ {10.0f}; // 视觉加速度前馈低通（切断 6.8/28 Hz 正反馈）
 };
 
 } // namespace modules::gimbal
