@@ -119,8 +119,23 @@ public:
 // ========== 真实实现：宏直接落到 ② 加工层，不经门面，避免可变参数二次转发 ==========
 
 // DBG：流式调试日志（默认静默，log on <name> [N] 选中后按分频打印）
-// 名字是字符串字面量，运行时 FindOrCreateDebugEntry 创建/复用条目，无需 DEFINE/链接段
-#define DUST_LOG_DBG(name_, ...) ::debug::logproc::Debug(::debug::logproc::FindOrCreateDebugEntry(name_), ##__VA_ARGS__)
+// 调用点缓存条目指针，未选中时仅做一次原子比较：零加锁、零格式化、零 I/O 阻塞
+#define DUST_LOG_DBG(name_, ...)                                                             \
+    do                                                                                       \
+    {                                                                                        \
+        static ::debug::LogEntry* dust_dbg_entry_ = nullptr;                                 \
+        static uint64_t           dust_dbg_gen_   = 0;                                       \
+        const uint64_t            dust_cur_gen_   = ::debug::logproc::RegistryGeneration();  \
+        if (dust_dbg_gen_ != dust_cur_gen_)                                                  \
+        {                                                                                    \
+            dust_dbg_entry_ = ::debug::logproc::FindOrCreateDebugEntry(name_);               \
+            dust_dbg_gen_   = dust_cur_gen_;                                                 \
+        }                                                                                    \
+        if (::debug::logproc::IsDebugActiveFast(dust_dbg_entry_))                            \
+        {                                                                                    \
+            ::debug::logproc::Debug(dust_dbg_entry_, ##__VA_ARGS__);                         \
+        }                                                                                    \
+    } while (0)
 
 // 一次性四色（调用即打，无名字；[等级] 前缀与颜色由通道策略补）
 #define DUST_LOG_INF(...) ::debug::logproc::Info(__VA_ARGS__)

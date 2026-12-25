@@ -134,6 +134,7 @@ public:
      * @brief 在线调整上 pitch / 小 yaw 前馈系数（线程安全，shell var 用）
      */
     void SetUpFeedforward(float ff_vel, float ff_acc);
+    void SetUpLeadMs(float lead_ms);
     void SetSmallYawFeedforward(float ff_vel, float ff_acc);
 
     /**

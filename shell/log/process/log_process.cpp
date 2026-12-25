@@ -15,6 +15,7 @@
 #include "log_transport.hpp"
 #include "log_editor.hpp"
 #include "init/startup/System_startup.hpp"
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -27,21 +28,25 @@ namespace debug::logproc
 namespace
 {
 
-std::mutex          mutex_;             // 注册表、帧队列及终端输出并发保护
-DebugSourceRegistry dbg_ {};            // DBG 源注册表（名字、选中、遍历）
-TxFrameQueue        txq_ {};            // 发送帧池与三档优先级队列
-LogTransport        pump_ {};           // 终端输出后端（只写字节）
-LogEditor           editor_ {};         // 终端行编辑（光标、重绘、原始终端模式）
-int                 wake_fd_ = -1;      // 发送泵唤醒描述符；Init 创建，-1 表示不可用
-bool                shell_own_ = false; // shell 已接管发送；启动早期为 false，调用点直发
+std::mutex          reg_mutex_;             // 仅保护 DBG 注册表（查找/创建/选中），绝不跨 I/O 持有
+std::mutex          io_mutex_;              // 仅保护终端输出与行编辑（shell 泵 / Flush / 启动期直发）
+DebugSourceRegistry dbg_ {};                // DBG 源注册表（名字、选中、遍历）
+TxFrameQueue        txq_ {};                // 三档优先级无锁 MPSC 环形帧队列
+LogTransport        pump_ {};               // 终端输出后端（只写字节）
+LogEditor           editor_ {};             // 终端行编辑（光标、重绘、原始终端模式）
+int                 wake_fd_ = -1;          // 发送泵唤醒描述符；Init 创建，-1 表示不可用
+std::atomic<bool>   shell_own_      {false}; // shell 已接管发送；启动早期为 false，调用点直发
+std::atomic<bool>   supports_color_ {false}; // 缓存 isatty(STDERR_FILENO)，免锁读取
+std::atomic<bool>   wake_pending_   {false}; // 唤醒合并标记，减少 eventfd write 系统调用
 
+void DrainLocked();
 void Drain();
 
 /**
- * @brief 包装日志记录并按优先级入帧队列
+ * @brief 包装日志记录并无锁入队
  *
- * 调用方已持有 mutex_。池满且无法挤出低档帧时，DBG 丢弃；
- * 事件与命令先同步排空队列再入队。启动期直接驱动发送。
+ * shell 接管后完全不加锁：直接写入对应优先级无锁环，仅在 wake_pending_ 边沿触发 eventfd。
+ * 满时 DBG 立刻丢弃，绝不阻塞实时线程；事件/命令在启动期或满环时走 io_mutex_ 排空。
  *
  * @param record 拥有格式化文本的日志记录
  */
@@ -54,27 +59,35 @@ void Submit(const LogRecord& record)
         {
             return;
         }
-        // 事件不能被同级满池静默丢弃：先同步排空，再登记。
+        // 事件/命令不能被同级满环静默丢弃：排空一次再尝试入队
         Drain();
-        txq_.Push(frame);
+        (void)txq_.Push(frame);
     }
-    if (!shell_own_)
+
+    if (!shell_own_.load(std::memory_order_acquire))
     {
         Drain();
         return;
     }
-    // shell 接管后由发送泵驱动：入队即唤醒，泵空闲时无需定时轮询。
-    const uint64_t one = 1;
-    const auto written = ::write(wake_fd_, &one, sizeof(one));
-    (void)written; // EAGAIN 表示计数已饱和，泵本来就可读；此处不能报错退出
+
+    // shell 接管后由发送泵驱动：边沿合并唤醒，避免 1 kHz 下每拍写 eventfd
+    if (!wake_pending_.exchange(true, std::memory_order_acq_rel) && wake_fd_ >= 0)
+    {
+        const uint64_t one = 1;
+        const auto written = ::write(wake_fd_, &one, sizeof(one));
+        (void)written; // EAGAIN 表示计数已饱和，泵本来就可读；此处不能报错退出
+    }
 }
 
 /**
- * @brief 排空发送队列，跳过选择代数已过期的 DBG 帧
+ * @brief 排空发送队列，跳过选择代数已过期的 DBG 帧（调用方须持有 io_mutex_）
  *
- * 调用方已持有 mutex_。终端发送失败时报告进程错误停止。
+ * 终端发送失败时报告进程错误停止。
  */
-void Drain()
+/**
+ * @brief 在持有 io_mutex_ 的前提下排空无锁队列，并保持终端输入行完整
+ */
+void DrainLocked()
 {
     TxFrame frame;
     while (txq_.Pop(frame, dbg_.ActiveEpoch()))
@@ -96,9 +109,18 @@ void Drain()
 }
 
 /**
+ * @brief 加 io_mutex_ 后排空发送队列（供 shell 发送泵与启动期/满环兜底调用）
+ */
+void Drain()
+{
+    std::lock_guard<std::mutex> lock(io_mutex_);
+    DrainLocked();
+}
+
+/**
  * @brief 通用：按通道策略格式化、上色和提交发送
  *
- * 启动期调用点直接发送；shell 接管后进入帧队列，由发送泵驱动。
+ * 启动期调用点直接发送；shell 接管后无锁进入帧队列，由发送泵驱动。
  *
  * @param channel 日志通道
  * @param fmt     格式化串
@@ -106,8 +128,7 @@ void Drain()
  */
 void PrintColoredLog(LogChannel channel, const char* fmt, va_list ap)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Submit(BuildRecordFromVaList(channel, 0, pump_.SupportsColor(), fmt, ap));
+    Submit(BuildRecordFromVaList(channel, 0, supports_color_.load(std::memory_order_relaxed), fmt, ap));
 }
 
 } // namespace
@@ -122,11 +143,14 @@ void PrintColoredLog(LogChannel channel, const char* fmt, va_list ap)
  */
 bool Init()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> reg_lock(reg_mutex_);
+    std::lock_guard<std::mutex> io_lock(io_mutex_);
     dbg_.Reset();
     txq_.Reset();
     pump_.Reset();
-    shell_own_ = false;
+    supports_color_.store(pump_.SupportsColor(), std::memory_order_relaxed);
+    shell_own_.store(false, std::memory_order_release);
+    wake_pending_.store(false, std::memory_order_release);
     wake_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     BindBackend(&pump_);
     return wake_fd_ >= 0;
@@ -239,8 +263,7 @@ void Debug(LogEntry* e, const char* fmt, ...)
  */
 void DebugV(LogEntry* e, const char* fmt, va_list ap)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (e == nullptr || e != dbg_.Active())
+    if (e == nullptr || e != dbg_.ActiveAtomic())
     {
         return;
     }
@@ -249,7 +272,7 @@ void DebugV(LogEntry* e, const char* fmt, va_list ap)
         return;
     }
 
-    Submit(BuildRecordFromVaList(LogChannel::Debug, dbg_.ActiveEpoch(), pump_.SupportsColor(), fmt, ap));
+    Submit(BuildRecordFromVaList(LogChannel::Debug, dbg_.ActiveEpoch(), supports_color_.load(std::memory_order_relaxed), fmt, ap));
 }
 
 /**
@@ -271,11 +294,26 @@ void CommandLine(const char* text)
         command_mirror_(text == nullptr ? "" : text);
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
     LogRecord record;
     record.channel = LogChannel::Command;
     std::snprintf(record.text.data(), record.text.size(), "%s", text == nullptr ? "" : text);
     Submit(record);
+}
+
+/**
+ * @brief 无锁快路径：判断指定 DBG 条目是否为当前选中条目
+ */
+bool IsDebugActiveFast(const LogEntry* e)
+{
+    return e != nullptr && e == dbg_.ActiveAtomic();
+}
+
+/**
+ * @brief 取 DBG 注册表代数（仅 Init/Reset 递增）
+ */
+uint64_t RegistryGeneration()
+{
+    return dbg_.RegistryGeneration();
 }
 
 /**
@@ -285,7 +323,7 @@ void CommandLine(const char* text)
  */
 LogEntry* FindOrCreateDebugEntry(const char* name)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(reg_mutex_);
     return dbg_.FindOrCreate(name);
 }
 
@@ -297,7 +335,7 @@ LogEntry* FindOrCreateDebugEntry(const char* name)
  */
 bool SelectDebugEntry(const char* name, uint16_t divisor)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(reg_mutex_);
     return dbg_.Select(name, divisor);
 }
 
@@ -306,7 +344,7 @@ bool SelectDebugEntry(const char* name, uint16_t divisor)
  */
 void DeselectDebugEntry()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(reg_mutex_);
     dbg_.Deselect();
 }
 
@@ -315,7 +353,7 @@ void DeselectDebugEntry()
  */
 void PrintLogList()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(reg_mutex_);
     for (auto entry = dbg_.First(); entry != nullptr; entry = dbg_.Next(entry))
     {
         LogRecord record;
@@ -336,7 +374,6 @@ void PrintLogList()
  */
 void SendNextFrameIfIdle()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
     Drain();
 }
 
@@ -364,6 +401,7 @@ void ConsumeWake()
     uint64_t value = 0;
     const auto size = ::read(wake_fd_, &value, sizeof(value));
     (void)size; // 一次性读走全部计数；EAGAIN 表示计数已清零
+    wake_pending_.store(false, std::memory_order_release);
 }
 
 /**
@@ -373,9 +411,9 @@ void ConsumeWake()
  */
 void Flush()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    Drain();
-    shell_own_ = false;
+    std::lock_guard<std::mutex> lock(io_mutex_);
+    DrainLocked();
+    shell_own_.store(false, std::memory_order_release);
 }
 
 /**
@@ -383,8 +421,7 @@ void Flush()
  */
 void MarkShellThreadReady()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    shell_own_ = true;
+    shell_own_.store(true, std::memory_order_release);
 }
 
 /**
@@ -392,7 +429,7 @@ void MarkShellThreadReady()
  */
 bool BeginInput()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(io_mutex_);
     return editor_.Begin();
 }
 
@@ -401,7 +438,7 @@ bool BeginInput()
  */
 void UpdateInput(const char* line, size_t cursor)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(io_mutex_);
     if (!editor_.Update(line, cursor))
     {
         System_RequestStop(1);
@@ -413,7 +450,7 @@ void UpdateInput(const char* line, size_t cursor)
  */
 void CommitInput()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(io_mutex_);
     if (!editor_.Commit())
     {
         System_RequestStop(1);
@@ -425,7 +462,7 @@ void CommitInput()
  */
 void EndInput()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(io_mutex_);
     if (!editor_.End())
     {
         System_RequestStop(1);

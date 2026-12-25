@@ -28,6 +28,7 @@
 #include <cmath>
 #include <Eigen/Dense>
 #include "algorithm/controller/lqr/lqr.hpp"
+#include "algorithm/filter/low_pass/low_pass_filter.hpp"
 #include "algorithm/math/angle.hpp"
 #include "algorithm/observer/eso/eso.hpp"
 #include "modules/motor/dm_motor.hpp"
@@ -74,6 +75,7 @@ public:
         float fric_smooth  = 0.5f;        // 库仑摩擦平滑速度尺度 rad/s
         float ff_vel       = 0.65f;       // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
         float ff_acc       = 1.0f;        // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
+        float ff_lead_s    = 0.0f;        // 视觉速度超前补偿时间 s（直接抵消辨识出的闭环滞后，如 0.025~0.045）
     };
 
     void Init(const Config& config)
@@ -96,6 +98,8 @@ public:
         last_error_       = 0.0f;
         last_disturbance_ = 0.0f;
         standstill_div_   = 0.0f;
+        vis_vel_lpf_.Reset(0.0f);
+        vis_acc_lpf_.Reset(0.0f);
     }
 
     /**
@@ -132,7 +136,11 @@ public:
             disturbance = eso_.GetDisturbance();
         }
 
-        float error = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(now - in.target)));
+        const float v_vis = vis_vel_lpf_.Update(std::clamp(in.vision_vel, -10.0f, 10.0f), dt);
+        const float a_vis = vis_acc_lpf_.Update(std::clamp(in.vision_acc, -50.0f, 50.0f), dt);
+        const float target_lead = in.target + std::clamp(config_.ff_lead_s, 0.0f, 0.08f) * v_vis;
+
+        float error = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(now - target_lead)));
 
         if (std::fabs(error) <= config_.deadband)
         {
@@ -146,8 +154,8 @@ public:
         const float fric    = ((config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(omega / config_.fric_smooth) : 0.0f) + config_.fric_viscous * omega;
         const float ff      = gravity + fric;
 
-        const float vel_ff = config_.ff_vel * std::clamp(in.vision_vel, -10.0f, 10.0f);
-        const float acc_ff = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * std::clamp(in.vision_acc, -50.0f, 50.0f) / config_.eso_b0) : 0.0f;
+        const float vel_ff = config_.ff_vel * v_vis;
+        const float acc_ff = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * a_vis / config_.eso_b0) : 0.0f;
 
         float torque = lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + vel_ff + acc_ff;
         torque = Clamp(torque);
@@ -180,6 +188,13 @@ public:
             config_.ff_acc = std::clamp(ff_acc, 0.0f, 5.0f);
         }
     }
+    void SetLeadTime(float lead_s)
+    {
+        if (std::isfinite(lead_s))
+        {
+            config_.ff_lead_s = std::clamp(lead_s, 0.0f, 0.08f);
+        }
+    }
 
 private:
     Config                config_ {};           	 	// 静态配置，Init 后不变
@@ -191,6 +206,8 @@ private:
     float                 last_disturbance_ = 0.0f;  	// 本拍 ESO 扰动估计（诊断）
     bool                  eso_ready_        = false; 	// ESO 是否已按实测 dt 初始化
     float                 standstill_div_   = 0.0f;  	// 停住时的降频计数
+    algorithm::filter::FirstOrderLowPass vis_vel_lpf_ {12.0f}; // 视觉速度前馈低通（滤除 28 Hz 耦合噪声）
+    algorithm::filter::FirstOrderLowPass vis_acc_lpf_ {10.0f}; // 视觉加速度前馈低通（切断 28 Hz 正反馈）
 };
 
 } // namespace modules::gimbal

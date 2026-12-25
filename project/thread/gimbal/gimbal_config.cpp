@@ -125,6 +125,11 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
     yaml_cfg_.Read("up_pitch", "fric_smooth", 			cfg.pitch_up.fric_smooth);
     yaml_cfg_.Read("up_pitch", "ff_vel", 				cfg.pitch_up.ff_vel);
     yaml_cfg_.Read("up_pitch", "ff_acc", 				cfg.pitch_up.ff_acc);
+    float up_lead_ms = 0.0f;
+    if (yaml_cfg_.Read("up_pitch", "ff_lead_ms", up_lead_ms))
+    {
+        cfg.pitch_up.ff_lead_s = up_lead_ms * 0.001f;
+    }
 
     // 下 pitch
     ReadMotorBase("down_pitch", cfg.pitch_down.motor);

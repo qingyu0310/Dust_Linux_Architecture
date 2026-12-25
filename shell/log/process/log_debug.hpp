@@ -42,8 +42,9 @@ public:
     void Reset()
     {
         count_ = 0;
-        active_ = nullptr;
-        ++epoch_;
+        active_.store(nullptr, std::memory_order_release);
+        epoch_.fetch_add(1, std::memory_order_acq_rel);
+        reg_gen_.fetch_add(1, std::memory_order_acq_rel);
     }
 
     /**
@@ -90,8 +91,8 @@ public:
         }
         entry->divisor.store((divisor == 0) ? 1 : divisor);
         entry->quota.store(0);
-        active_ = entry;
-        ++epoch_;
+        epoch_.fetch_add(1, std::memory_order_acq_rel);
+        active_.store(entry, std::memory_order_release);
         return true;
     }
 
@@ -100,18 +101,40 @@ public:
      */
     void Deselect()
     {
-        active_ = nullptr;
-        ++epoch_;
+        active_.store(nullptr, std::memory_order_release);
+        epoch_.fetch_add(1, std::memory_order_acq_rel);
     }
 
+    /**
+     * @brief 返回当前选中条目指针（acquire 读，供无锁快路径使用）
+     */
     const LogEntry* Active() const
     {
-        return active_;
+        return active_.load(std::memory_order_acquire);
     }
 
+    /**
+     * @brief 无锁快路径读取当前选中条目指针
+     */
+    const LogEntry* ActiveAtomic() const
+    {
+        return active_.load(std::memory_order_acquire);
+    }
+
+    /**
+     * @brief 返回当前选择代数（选中/取消/重置时递增，用于作废在途旧 DBG 帧）
+     */
     uint64_t ActiveEpoch() const
     {
-        return epoch_;
+        return epoch_.load(std::memory_order_acquire);
+    }
+
+    /**
+     * @brief 返回注册表代数（仅 Reset/Init 时递增，用于通知调用点刷新缓存指针）
+     */
+    uint64_t RegistryGeneration() const
+    {
+        return reg_gen_.load(std::memory_order_acquire);
     }
 
     LogEntry* First()
@@ -148,10 +171,11 @@ private:
         return nullptr;
     }
 
-    std::array<LogEntry, kMaxLogEntries> entries_{};
-    size_t    count_ = 0;
-    LogEntry* active_ = nullptr;
-    uint64_t  epoch_ = 0;
+    std::array<LogEntry, kMaxLogEntries> entries_{};            // 固定条目池（首见创建，运行期指针稳定）
+    size_t                        count_   = 0;                 // 已分配条目数（仅 reg_mutex_ 下读写）
+    std::atomic<const LogEntry*>  active_  {nullptr};           // 当前选中 DBG 条目（release 发布 / acquire 快路径读取）
+    std::atomic<uint64_t>         epoch_   {0};                 // 选择代数（换源/关闭/重置递增，作废队列里残留旧帧）
+    std::atomic<uint64_t>         reg_gen_ {1};                 // 注册表代数（仅 Init/Reset 递增，失效各调用点静态缓存）
 };
 
 } // namespace debug

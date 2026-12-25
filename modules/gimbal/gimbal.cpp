@@ -137,6 +137,13 @@ void GimbalManager::SetUpFeedforward(float ff_vel, float ff_acc)
     pitch_up_.SetFeedforward(ff_vel, ff_acc);
 }
 
+void GimbalManager::SetUpLeadMs(float lead_ms)
+{
+    std::lock_guard<std::mutex> lock(control_mutex_);
+
+    pitch_up_.SetLeadTime(lead_ms * 0.001f);
+}
+
 void GimbalManager::SetSmallYawFeedforward(float ff_vel, float ff_acc)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
@@ -383,6 +390,10 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 
 void GimbalManager::ResetAll()
 {
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        target_.up = 0.0f;
+    }
     coop_task_.Reset();
     small_calib_.Reset();
     down_calib_.Reset();

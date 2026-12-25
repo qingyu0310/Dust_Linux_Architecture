@@ -53,6 +53,7 @@ static float    dither_small_yaw_     = 0.0f;                  	// 小 yaw 环�
 static float    dither_down_     	  = 0.0f;                  	// 下 pitch 环内力矩叠加 N·m
 static float    up_ff_vel_            = 0.68f;                  // 上 pitch 视觉速度前馈系数（shell 可调）
 static float    up_ff_acc_            = 0.85f;                  // 上 pitch 视觉加速度前馈系数（shell 可调）
+static float    up_ff_lead_ms_        = 0.0f;                   // 上 pitch 视觉速度超前滞后抵消 ms（shell 可调）
 static float    sm_ff_vel_            = 0.70f;                  // 小 yaw 视觉速度前馈系数（shell 可调）
 static float    sm_ff_acc_            = 1.00f;                  // 小 yaw 视觉加速度前馈系数（shell 可调）
 
@@ -301,6 +302,11 @@ static void SetUpFf(const debug::VarEntry&, double, void*)
     gimbal_.SetUpFeedforward(up_ff_vel_, up_ff_acc_);
 }
 
+static void SetUpLeadMs(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetUpLeadMs(static_cast<float>(value));
+}
+
 static void SetSmFf(const debug::VarEntry&, double, void*)
 {
     gimbal_.SetSmallYawFeedforward(sm_ff_vel_, sm_ff_acc_);
@@ -318,6 +324,7 @@ bool thread_init()
         std::lock_guard<std::mutex> lock(var_mutex_);
         up_ff_vel_ = cfg.pitch_up.ff_vel;
         up_ff_acc_ = cfg.pitch_up.ff_acc;
+        up_ff_lead_ms_ = cfg.pitch_up.ff_lead_s * 1000.0f;
         sm_ff_vel_ = cfg.small_yaw.ff_vel;
         sm_ff_acc_ = cfg.small_yaw.ff_acc;
     }
@@ -374,6 +381,7 @@ REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_small_yaw", dither_small_yaw_,     var_
 REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_down",      dither_down_,          var_mutex_, SetDitherDown,     nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_vel",        up_ff_vel_,            var_mutex_, SetUpFf,           nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_acc",        up_ff_acc_,            var_mutex_, SetUpFf,           nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_lead_ms",    up_ff_lead_ms_,        var_mutex_, SetUpLeadMs,       nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_vel",        sm_ff_vel_,            var_mutex_, SetSmFf,           nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_acc",        sm_ff_acc_,            var_mutex_, SetSmFf,           nullptr);
 
