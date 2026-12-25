@@ -1,361 +1,185 @@
 # Dust Linux Architecture
 
-Dust Linux Architecture 是一个面向 Linux 的 C++17 机器人控制骨架。它提供组件初始化与线程生命周期管理、进程内消息通道、Kconfig 构建期功能选择、每线程 YAML 配置、运行时调试 shell，以及一层封装总线通讯的驱动层（当前落地 EtherCAT 主站）。`temp/` 下是参考工程与资料，不参与根 CMake 构建。
+面向 Linux 实车控制场景的 C++17 机器人上位机控制框架，当前完整落地哨兵机器人 **1 kHz EtherCAT DC 同步控制栈**：覆盖大小 Yaw 协同云台、双 Pitch（LQR + 3 阶 LESO）、四轮 X 全向底盘、摩擦轮/拨弹、事件驱动四元数 EKF、500 Hz 双向无锁视觉共享内存邮箱、下位机固件 OTA，以及一套专为实时线程设计的异步调试 Shell 与 IPC 自动化接管系统。
 
-骨架本身不含业务：`project/thread/` 里只有 `test`（自检）与 `ethercat`（总线周期线程）两个验证载体。业务工程在各自的工作区里组合这些能力。
+`temp/` 仅存放参考工程与资料，不参与根 CMake 构建。
 
-## 架构分层
+---
 
-```text
-Kconfig                    构建期功能选择的描述文件（根 + 各层）
-scripts/kconfig.py         Kconfig 前端：求值并生成 .config / kconfig.cmake / autoconf.h
-init/                      组件注册、启动阶段、线程生命周期与关闭
-shell/                     调试台：命令分派、日志、运行时变量
-cmd/                       构建脚本、YAML 配置读取、链接脚本
-topic/                     线程间消息通道
-modules/                   可复用设备模块（骨架阶段为空装配位）
-drivers/                   总线与硬件驱动
-└── communication/
-    └── ethercat/          EtherCAT 主站（SOEM 封装）
-algorithm/                 与线程、设备 I/O 解耦的算法
-├── filter/                滤波估计（Kalman / EKF、四元数姿态）
-└── math/                  基础数学工具
-project/                   本工程的业务装配
-├── Kconfig                业务门禁与使用开关
-├── thread/                业务线程（test / ethercat）
-└── CMakeLists.txt         业务工程装配入口
-```
-
-### 各层的含义
-
-| 层 | 负责什么 | 不应承担什么 |
-| --- | --- | --- |
-| `algorithm/` | 可测试、可复用的纯计算逻辑；通过输入/输出对象表达结果 | 不碰硬件、不管理线程、不做 I/O |
-| `modules/` | 封装一项完整的设备能力（设备句柄、协议状态机） | 不编排完整应用流程 |
-| `drivers/` | 靠近硬件/总线的适配：打开设备、收发帧、维护链路状态 | 不放业务语义，不认识具体从站的数据含义 |
-| `topic/` | 定义跨线程消息与传递机制，隔离生产者与消费者 | 不承载隐式全局可变业务状态 |
-| `project/thread/` | 把驱动、算法、配置和 topic 组合成具体业务流程 | 不重复实现驱动或算法内部细节 |
-| `shell/` | 命令分派表、日志系统、运行时变量 | 不耦合某个具体驱动的内部实现 |
-| `cmd/` | 构建脚本、YAML 读取、链接脚本 | 不放调试台能力（归 shell） |
-| `init/` | 按阶段统一初始化、启动线程、停止、join 和清理 | 不放业务代码 |
-
-### 大分层：每一块为什么独立存在
-
-目录不是按“文件类型”分类，而是把系统拆成**业务装配、可复用能力、数据交换、系统治理、构建期选择**五类职责。新增代码时按这个判断该落在哪一层。
-
-#### `project/`：应用层，回答“这个工程当前要怎么工作”
-
-`project/thread/` 把驱动、算法、YAML 参数和 topic 接起来。它是胶水层与策略编排层，不是通用库。业务流程变化时（增加设备、改变时序、换总线策略），改的是线程层，驱动层不动。
-
-#### 根目录各层：基础能力层，回答“有哪些可复用的积木”
-
-- `algorithm/`：纯计算。当前包含 `filter/`（Kalman、EKF、四元数姿态）和 `math/`（角度工具）。
-- `modules/`：面向业务的设备能力，封装一项完整能力的实现细节。骨架阶段为空装配位。
-- `drivers/`：总线与硬件适配。当前落地 EtherCAT 主站，见 [drivers/README.md](drivers/README.md)。
-- `topic/`：进程内数据交换。定义“谁发布什么、消费者如何独立读取、关闭时如何唤醒”。
-- `shell/`：调试台。命令族注册、日志分频、运行时变量。
-- `cmd/`：构建脚本（`build/`）、YAML 读取（`config/`）、链接脚本（`linker/`）。
-- `init/`：应用级生命周期协调器。收集组件声明的初始化/线程回调，统一安排阶段、优先级、停止、join 和逆序清理。
-
-几种容易混淆的角色：**driver 接近设备协议，module 提供业务可用的设备能力，thread 组织运行流程，algorithm 负责计算，topic 传递数据，init 管理生命周期，shell 提供运维入口。**
-
-#### `Kconfig`：构建期选择，回答“这次构建要哪些代码”
-
-功能开关写在 Kconfig 文件里：根 `Kconfig` 引入各层描述文件，`scripts/kconfig.py` 求值得到确定结果，CMake 只消费结果。
-
-#### `init/`：不是“初始化函数集合”，而是生命周期架构
-
-每个组件声明资源初始化和清理回调，线程声明启动、停止请求与 join 回调；启动器按 `Pre/Early/Mid/Late/App` 阶段推进，阶段内按优先级排序。退出时逆序发停止、逆序等待线程、再逆序清理资源。
-
-这解决了组件增多后的常见隐患：初始化顺序散落、失败只清理一半、线程还在访问对象时资源已释放、关机时消费者永久卡住。
-
-#### `drivers/`：不认识业务语义
-
-驱动只做“打开网口、枚举从站、按 IOmap 收发帧”，**不定义具体从站的 PDO 结构**。过程数据的类型由使用方通过模板参数传入（`Ecat<Out, In>`），驱动只负责 `memcpy` 与长度校验。换从站只改使用方的结构体定义，驱动不动。
-
-#### `topic/`：显式的数据边界，而非随手共享的全局变量
-
-消息结构定义边界字段，Channel 定义发布/订阅和关闭语义，每个消费者持自己的 Subscriber。增加消费者不需要借用别人的游标，也不需要生产者直接调用所有消费者。
-
-### 依赖方向与运行时组合
+## 整体架构与依赖方向
 
 ```text
-                    ┌──────────── init ────────────┐
-                    │ 统一调度组件创建、线程启动与退出清理     │
-                    └─────────────────────────────────────────┘
+Kconfig ──scripts/kconfig.py──> .config ──> kconfig.cmake + autoconf.h ──> CMake 目标与宏
 
-Kconfig ──求值──> .config ──生成──> kconfig.cmake / autoconf.h ──> CMake 目标与编译宏
+┌────────────────────────── init（生命周期治理） ──────────────────────────┐
+│ 链接段收集 → Pre/Early/Mid/Late/App 五阶段有序启动 → 逆序停止/join/释放  │
+└─────────────────────────────────────────────────────────────────────────┘
 
-project/thread ──调用──> drivers + modules + algorithm
-      │                              │
-      └──────────发布/订阅──────────> topic
+project/thread/（6 条业务线程 + YAML 配置）
+   ├── 调用 ──> modules/（DmMotor / BigYaw / SmallYaw / YawCoop / UpPitch / DownPitch / ImuManager）
+   ├── 调用 ──> drivers/（Ecat<Out, In> SOEM 主站 / ShmMailbox seqlock 邮箱）
+   ├── 调用 ──> algorithm/（Lqr / Eso / Pid / QuaternionEkf / Kalman / CascadeLowPass / Curve）
+   ├── 通信 ──> topic/（强类型消息通道 + 独立消费者游标）
+   └── 观测 ──> shell/（四层异步日志 / 链接段命令与热调变量 / IPC 准入接管）
 ```
 
-依赖关系的目标是：应用层可以组合基础能力，但基础能力不认识应用层。构建期同理：业务开关 select 架构能力，架构层不认识具体业务。
+**分层铁律**：应用层（`project/`）组合基础能力，基础能力层绝不认识 `project/`；`algorithm/` 不碰线程与硬件；`drivers/` 不包含业务语义；跨线程数据只走 `topic/`，不用裸全局变量随意共享。
 
-### 重要目录与入口文件
+---
 
-| 文件/目录 | 在当前工程中的位置 |
-| --- | --- |
-| `Kconfig` | 构建期功能选择入口，`source` 各层 Kconfig 与 `project/Kconfig` |
-| `scripts/kconfig.py` | Kconfig 前端：解析、求值，生成 `.config`、`kconfig.cmake`、`autoconf.h` |
-| `algorithm/Kconfig` | 算法能力符号（`DUST_FLT_*`、`DUST_MATH_ANGLE`） |
-| `shell/Kconfig` | 调试台能力符号（`DUST_CMD_SHELL` / `_LOG` / `_VAR`） |
-| `cmd/Kconfig` | YAML 配置读取能力符号（`DUST_CMD_CONFIG`） |
-| `drivers/Kconfig` | 驱动能力符号（`DUST_COM_ETHERCAT`） |
-| `topic/Kconfig` | 话题通道能力符号 |
-| `project/Kconfig` | 业务门禁与使用开关（`USE_*` / `TRD_*`），靠 `select` 拉起架构能力 |
-| `init/startup/main.cpp` | 进程入口，只调用统一启动、等待和关闭流程 |
-| `init/thread/thread.hpp` | 线程外壳：受管任务、周期调度、统计、暂停/恢复、故障处置 |
-| `init/thread/thread_fault.hpp` | 故障策略、Retry/Exit 钩子、默认处置 |
-| `init/startup/Init_entry.hpp` | `REGISTER_INIT` / `REGISTER_THREAD` 与阶段枚举 |
-| `shell/shell_cmd.hpp` | `REGISTER_SHELL_CMD` 命令族注册 |
-| `shell/token.hpp` | 行切分与子命令查表分派 |
-| `drivers/communication/ethercat/ecat.hpp` | EtherCAT 主站驱动（SOEM） |
-| `project/thread/test/trd_test.cpp` | 自检线程：验证线程模板、日志与注册链路 |
-| `project/thread/ethercat/trd_ethercat.cpp` | EtherCAT 周期线程 |
-| `project/CMakeLists.txt` | 创建最终 `dust_app`，链接框架库并配置链接脚本 |
-| `CMakeLists.txt` | 按 `CONFIG_*` 装配各层库 |
-| `cmd/build/` | 构建与运行脚本（`dust`、`build.sh`、`run.sh`） |
+## 各层核心设计精髓
 
-## 构建期功能选择（Kconfig 链路）
+### 1. `init/` —— 链接段生命周期治理与故障隔离
+`init/startup/main.cpp` 只调用统一启动、等待和关闭入口，业务代码无需修改 `main.cpp`：
+- **链接段零耦合注册**：组件在各自 `.cpp` 中用 `REGISTER_INIT` / `REGISTER_THREAD` 声明初始化与线程回调，通过链接脚本 `cmd/linker/dust_init.ld` 自动保留并收集注册段。
+- **五阶段成对推进**：`PreInit → EarlyInit → MidInit → LateInit → AppInit`，阶段内按 `High → Mid → Low` 排序；每阶段完成资源初始化后再启动对应阶段线程。
+- **逆序安全退出**：请求停止 → 解除阻塞等待线程 `join` → 逆序释放资源，杜绝“线程还在访问已释放对象”。
+- **`init::Thread` 周期外壳**：将“一拍做什么”与“周期调度/统计/暂停/恢复”解耦。任务体只返回 `TaskResult::{Continue, Retry, Exit}`，建链、重连、退避、节流日志全部收口到 `RetryHook`。
+- **分级故障策略**：`Isolate`（单线程收尾退出，如自检）与 `Recover`（关键链路失稳时停掉全部业务线程，**保留 Shell 供现场诊断**）。
+- **启动耗时量化**：`boot_timing` 自动记录每个 Init/Thread 耗时，运行时可用 `boot timing` 查看。
 
-### 文件与分层
+### 2. `Kconfig` —— 构建期单源真理裁剪
+纯 Python 标准库前端 `scripts/kconfig.py`（无第三方依赖）在配置阶段求值根及各层 `Kconfig`：
+- **架构层符号统一 `DUST_*` 且默认 `n`**：不显式启用不进镜像、也不寻找其外部依赖；
+- **业务层通过 `select` 拉起架构能力**：`project/Kconfig` 只声明 `USE_*` 与 `TRD_*`；
+- **单源输出**：同时生成 `project/build/kconfig/.config`、`kconfig.cmake` 和强制 `-include` 给全部编译单元的 `autoconf.h`，确保 CMake 裁剪与 C++ 条件编译永远一致。
 
-| 文件 | 符号 | 谁改它 |
-| --- | --- | --- |
-| `Kconfig` | `PRJ_MAIN` 总门禁 | 维护者 |
-| `algorithm/Kconfig` | `DUST_FLT_KALMAN`、`DUST_FLT_KALMAN_EKF`、`DUST_FLT_QUATERNION`、`DUST_MATH_ANGLE` | 架构层 |
-| `shell/Kconfig` | `DUST_CMD_SHELL`、`DUST_CMD_SHELL_LOG`、`DUST_CMD_SHELL_VAR` | 架构层 |
-| `cmd/Kconfig` | `DUST_CMD_CONFIG` | 架构层 |
-| `drivers/Kconfig` | `DUST_COM_ETHERCAT` | 架构层 |
-| `topic/Kconfig` | 话题通道能力符号 | 架构层 |
-| `project/Kconfig` | `USE_CMD_SHELL`、`USE_CMD_CONFIG`、`TRD_TEST`、`TRD_ETHERCAT` | 业务层 |
+### 3. `drivers/` —— 零业务语义的硬件与总线适配
+- **EtherCAT 主站模板 `Ecat<Out, In>`**（`drivers/communication/ethercat/ecat.hpp`）：封装 SOEM，支持 **1 kHz DC SYNC0 同步**、SM/PDO 长度校验、WKC 监控与链路恢复；驱动本身**不定义具体从站 PDO 结构**，由业务方通过模板参数传入，换从站只改 `project/thread/ethercat/pdo_layout.hpp`。
+- **POSIX 共享内存双向 `seqlock` 邮箱**（`drivers/communication/shm/`）：`ShmMailbox` 实现零拷贝、无锁、偶奇序号防撕裂的双向槽（`/dust_vision_mailbox`，协议 `0x48520003`，总长 `88 B`），用于 `500 Hz` 视觉进程通信；`O_CREAT` 时显式放开 `0666`，避免 `sudo` 启动后非 root 视觉进程无权访问。
 
-规则：
+### 4. `topic/` —— 显式数据边界与独立游标
+每个跨线程通道定义明确的消息结构（`imu` / `gimbal` / `chassis` / `friction` / `vision` / `ecat_rx_pdo` / `ecat_tx_pdo` / `boot_state`）：
+- 每个消费者持有自己的 `Subscriber` 游标，新增消费者不改动生产者；
+- 提供阻塞 `Wait` 与非阻塞 `TakeLatest`，关闭时主动唤醒所有等待者，保证退出不卡死。
 
-- **架构层 `DUST_*` 默认 `n`**：不显式启用就不进镜像，也不去找它的外部依赖。
-- **业务层用 `select` 拉起架构能力**，不在别处硬写 `CONFIG_DUST_*=y`；业务线程自己的开关用 `TRD_*`，通用使用开关用 `USE_*`。
-- 依赖写在 Kconfig 里，依赖不满足时符号被置 `n`，对应源文件不会编进程序。
-- 业务符号保持原名、不带 `DUST_` 前缀；被 select 的架构符号统一 `DUST_` 前缀。
+### 5. `algorithm/` —— 纯计算与控制理论积木
+完全脱离线程、设备句柄与 I/O，可离线单测与仿真：
+- **`controller/lqr/lqr.hpp`**：模板化 `Lqr<StateDim, InputDim>`，1 kHz 热路径只做固定矩阵乘法，增益离线整定；
+- **`observer/eso/eso.hpp`**：三阶线性扩张状态观测器 `Eso<3>`，按带宽参数化 `β = (3ωo, 3ωo², ωo³)` 估计总扰动；
+- **`controller/pid/pid.*`**：PID 控制器（含积分分离与限幅，用于下 Pitch 与轮速/摩擦轮）；
+- **`filter/attitude/quaternion_attitude.hpp` + `kalman/`**：四元数 EKF 姿态解算器、`KalmanFilter` 与 `EKF`；
+- **`filter/low_pass/low_pass_filter.hpp`**：通用 `CascadeLowPass<Stages>`（一阶与多级串联零超调低通）；
+- **`math/angle.hpp` + `trajectory/curve.hpp`**：角度归一化 `[-π, π]` 与平滑曲线生成。
 
-### 求值与生成
+### 6. `modules/` —— 可复用设备抽象与任务状态机
+- **`motor/dm_motor.hpp`**：基于 **CRTP** 的零虚表开销电机基类 `DmMotor<Derived, Input>`，统一封装安装方向、零位偏移、力矩限幅与单向软限位判断；
+- **`gimbal/`**：
+  - `PitchUp`（LQR + 3 阶 LESO）：显式 `cos/sin` 重力与库仑摩擦前馈，ESO 只估计扣除显式前馈后的残余扰动；视觉 `vel/acc` 前馈内置 **`12 Hz / 10 Hz` 一阶低通**（切断 `6.8 Hz / 28.2 Hz` 耦合正反馈）并支持在线 `ff_lead_ms` 超前补偿；
+  - `BigYaw` / `SmallYaw` / `YawCoop`：小轴优先协同分配（软限随下 Pitch 线性展开，超限平滑溢出到大 Yaw）；大 Yaw 内置 **`31.1 Hz` 机械共振陷波器**与低通；
+  - `tasks/`：**任务状态机彻底拆分**为 `normal_coop`（正常协同）、`solo_axis`（单轴测试）、`small_yaw_calib`（小 Yaw 标定）、`down_pitch_calib`（下 Pitch 标定）、`gimbal_guard`（输入门禁与输出保护），`ResetAll()` 在 SA 失能→使能时自动将上 Pitch 目标归零。
+- **`imu/imu.*`**：`ImuManager` 封装静态零偏标定（按 `source_seq` 去重）、`Normal / AutoCalib` 启动模式与四元数 EKF 解算。
 
-配置阶段由根 CMake 调用 `scripts/kconfig.py`（纯 Python 标准库，不需要 kconfiglib）：解析 Kconfig 树 → 按 `select` / `depends on` / `default` 求值 → 生成
+### 7. `project/thread/` —— 6 条业务线程与每线程 YAML 配置
+每条线程职责单一、启动时读取自己的 YAML 并做字段/范围校验，绝不在热路径读文件：
+- `ethercat`：1 kHz DC 同步主站收发 + 固件 OTA 状态机（`ecat_boot.cpp`）；
+- `imu`：事件驱动 `~1000 Hz` 姿态解算；
+- `chassis`：四轮 X 全向运动学逆解与轮速 PI，输出 `g_chassis_omega_rad_s` 供云台前馈；
+- `gimbal`：四槽云台协同与力矩闭环，暴露完整热调 `var` 接口；
+- `vision`：500 Hz SHM 读写与 `mode/seq` 接管桥接；
+- `friction`：摩擦轮与拨弹 PI 闭环。
+
+### 8. `shell/` —— 四层异步无锁日志、热调参 & IPC 接管
+专为 **1 kHz 实时线程** 打造的零阻塞运维入口：
+- **四层单向流水线 `DUST_LOG`**：`cmd/ → process/ → queue/ → transport/`，加工层唯一持有实例，禁止跳层与反向调用；
+- **调用点零开销 `DUST_LOG_DBG`**：调用点静态缓存 `LogEntry*` 与注册表代数，默认静默，未开启时**仅做一次原子比较（零加锁、零格式化、零 I/O 阻塞）**；
+- **Vyukov sequence 三档无锁 MPSC 环**：`Event(64) > Cmd(64) > Dbg(512)`（`alignas(64)` 防伪共享），满时立即返回绝不阻塞实时线程，自动丢弃过期 `epoch` 的 DBG 帧；
+- **终端编辑层与日志串行重绘**：1 kHz 刷屏时仍可流畅编辑命令，管道/重定向自动降级，退出/Ctrl+C 恢复终端属性；
+- **链接段零耦合注册**：`REGISTER_SHELL_CMD`、`REGISTER_SHELL_VAR / _RANGE / _NOTIFY / _RANGE_NOTIFY` 配合编译期 `TypeMap<decltype>` 类型推导、动态范围钳制与不持锁同步回调；
+- **IPC 外部准入接管 (`IpcShell`)**：`/tmp/dust.sock` 支持最多 3 路并发接管（`req <name>` / `bye` / `ipc kick`），断线自动回收授权，响应原路镜像回传，为 Python 辨识/寻优/监控脚本提供原生无侵入控制口。
+
+---
+
+## 目录结构
 
 ```text
-project/build/kconfig/.config         规范化结果（含 "# CONFIG_X is not set"）
-project/build/kconfig/kconfig.cmake   set(CONFIG_X ON/OFF)，供 CMake 消费
-project/build/kconfig/autoconf.h      #define CONFIG_X 1，强制 include 给所有编译单元
+Kconfig / CMakeLists.txt      根构建期开关与装配入口
+scripts/                      kconfig.py + 辨识/频域分析/熔断寻优/评估脚本工具链
+init/                         五阶段启动、REGISTER_INIT/THREAD、Thread 外壳、故障策略
+shell/                        四层无锁日志、链接段命令/变量、终端编辑、IPC 接管
+topic/                        强类型跨线程消息通道
+drivers/communication/        EtherCAT 主站 (SOEM) 与 POSIX shm seqlock 邮箱
+algorithm/                    LQR / 3 阶 LESO / PID / 四元数 EKF / 低通 / 角度与曲线
+modules/                      DmMotor / 云台（含 tasks/ 状态机）/ ImuManager
+project/thread/               ethercat / imu / chassis / gimbal / vision / friction 线程与 YAML
+cmd/build/                    构建与运行脚本（dust / build.sh / run.sh / auto_run.sh）
+doc/                          物理极限、辨识基准、协议与 OTA 文档
 ```
 
-CMake 侧只用结果：`include(kconfig.cmake)` 得到 `CONFIG_*`，`-include autoconf.h` 让 C++ 侧看见同一个符号。
+---
 
-### 用哪份配置构建
-
-默认直接用 Kconfig 文件里的 `default`。要另一套组合时，给它一份已存在的 `.config`：
-
-```bash
-./cmd/build/build.sh --config /absolute/path/to/.config
-```
-
-### 改动开关时的落点
-
-| 你要做的事情 | 改哪里 |
-| --- | --- |
-| 新增一个架构能力 | 对应层的 `Kconfig` 加 `DUST_*`（`default n`），并在该层 CMake 里按它裁源文件 |
-| 新增一个业务线程 | `project/Kconfig` 加 `TRD_*`，`project/thread/CMakeLists.txt` 加条件源文件 |
-| 新增一个通用使用开关 | `project/Kconfig` 的“使用开关”分区加 `USE_*` |
-| 关闭某项功能 | 改 Kconfig 里的 `default`，或给它一份 `.config` |
-
-## 启动与线程生命周期
-
-`init/startup/main.cpp` 只调用统一启动、等待和关闭入口。业务组件在自己的源文件中通过 `REGISTER_INIT`、`REGISTER_THREAD` 注册回调，链接脚本保留注册段；启动框架按阶段执行注册项。
-
-- `REGISTER_INIT`：初始化资源，并提供可处理部分初始化失败的清理回调。
-- `REGISTER_THREAD`：启动回调应快速创建线程并返回；停止回调负责发出停止请求、解除阻塞；join 回调等待线程退出。
-- 停止顺序：请求停止 → 等待线程退出 → 释放资源。不要在线程仍运行时释放它正在使用的设备、通道或缓冲区。
-
-阶段顺序是 `PreInit → EarlyInit → MidInit → LateInit → AppInit`，每个阶段完成初始化后再启动对应阶段的线程。初始化阶段内按 `High → Mid → Low` 排序；初始化项可以选择失败后中止启动或继续。
-
-### 线程外壳
-
-`init::Thread` 把“一拍做什么”和“什么时候跑”分开：
-
-- `Start(entry, period, context, name, fault)`：`period` 是两拍之间的间隔，任务体只管写一拍，**不自己 sleep、不做周期计算**。
-- 任务返回 `TaskResult::Continue`（下一拍继续）、`Retry`（交给 `RetryHook` 处置）、`Exit`（跳过钩子直接按策略处置）。
-- **正常路径只写在任务体里**；建链、重连、计数、退避、节流日志全部放 `RetryHook`。
-- `ThreadFaultConfig` 携带 `RetryHook` / `ExitHook` / `ThreadFaultPolicy` / `keep_alive`，在 `Start()` 调用点一次写死。
-
-### 故障处置
-
-| 策略 | 适用 | 行为 |
-| --- | --- | --- |
-| `Isolate` | 影响小（自检、心跳） | 收尾后只退出自己 |
-| `Recover` | 影响大（总线、姿态） | 救不回来时停掉全部业务线程，保留 shell |
-
-## 如何在当前架构中开发
-
-### 新增一个业务功能
-
-1. **先定义数据边界。** 确认输入、输出、时间戳、线程所有权和失败状态；跨线程数据通过 `topic/` 中明确的消息传递，不用裸全局变量。
-2. **把计算放进算法层。** 在 `algorithm/` 中实现不依赖线程和硬件 I/O 的逻辑。
-3. **把硬件操作留在驱动/模块层。** 设备打开、协议解析、链路重连细节不要散落到业务算法中。
-4. **在线程层编排。** 在 `project/thread/` 读取本线程配置、调用驱动/模块/算法；始终定义停止和阻塞唤醒行为。
-5. **注册生命周期。** 新增初始化或线程时使用现有注册机制，并在相应 CMake `target_sources` 中加入源文件。注册源必须直接进入最终可执行程序，否则会被链接器裁掉。
-6. **补构建期开关。** 架构能力写进所属层 `Kconfig`，业务线程写进 `project/Kconfig`。
-7. **配置与验证。** 线程 YAML 放在所属线程目录，程序以当前工作目录为基准读取；配置必须校验必需字段、类型和值域。
-
-### 按改动类型选择落点
-
-| 你要做的事情 | 优先修改的位置 | 典型例子 |
-| --- | --- | --- |
-| 改进纯算法 | `algorithm/` | 滤波参数、姿态解算 |
-| 增加或调整总线驱动 | `drivers/communication/` | 新总线、新协议 |
-| 增加设备能力 | `modules/` | 电机、IMU、遥控器封装 |
-| 增加线程间数据 | `topic/<name>/` | 观测结果或控制反馈消息 |
-| 改变业务处理顺序 | `project/thread/` | 接入新设备、改变时序 |
-| 增加可调参数 | 对应业务线程 YAML | 网口、周期、超时 |
-| 增加运行时命令 | `shell/` | 与具体设备无关的调试命令 |
-| 改变启动/停止行为 | `init/` 与注册调用处 | 新的初始化阶段或生命周期动作 |
-| 增删一个功能开关 | 对应层 `Kconfig`（+ 该层 CMake 条件） | 新线程、新能力、新驱动 |
-
-判断方式：**固定输入能离线验证 → 算法层；调用系统/总线接口 → 驱动层；决定“何时调用谁、数据发给谁” → 线程层。**
-
-### YAML 配置接入流程
-
-1. 把配置放到拥有该功能的线程目录，如 `project/thread/ethercat/trd_ethercat.yaml`。
-2. 程序按“`DUST_CONFIG_ROOT` 指定的配置根，未设置时当前工作目录”解析相对路径；从仓库根运行即可找到。
-3. 初始化时使用 `cmd::config::Config::Load(path, {必需字段...})`；读取 API 对类型和值域做验证。
-4. 将验证后的值拷贝到业务配置结构，再创建驱动/模块。不要在热路径反复读 YAML。
-5. 配置注释写明单位、边界含义、是否重启生效。
-6. 编译期开关只决定“有没有这段代码”，运行期 YAML 只决定“这次用什么参数”。
-
-### 调试与定位建议
-
-1. 先看配置阶段输出：Kconfig 求值结果与最终 `CONFIG_*`。
-2. 再确认线程是否启动、配置是否加载、资源是否初始化成功（`thread list` / `thread show <name>`）。
-3. 驱动问题先拿独立工具复现（如 `slaveinfo`），区分“链路不通”和“代码问题”。
-4. 多线程问题检查状态归属、锁保护范围、阻塞等待是否可被关闭打断、停止/join/释放顺序。
-5. 改动后至少执行 `git diff --check`。
-
-## C++ 代码风格
-
-本项目使用 C++17，并以现有代码为准保持一致：
-
-- 缩进 4 个空格，不使用 Tab；控制块和函数定义使用 Allman 风格大括号。
-- 类型、函数/方法使用 `PascalCase`；成员变量后缀 `_`；常量 `k` 前缀；枚举用 `enum class`。
-- 整数类型统一用定宽类型（`uint32_t` / `uint16_t` / `uint8_t` / `int32_t`），不混用裸 `int`；只有第三方签名固定为 `int` 时保留并 `static_cast` 收口。
-- 优先使用明确的类型、`const`、引用和 RAII；资源获取/释放与线程停止/join 成对。
-- 头文件使用 `#pragma once`；新增 `.cpp` 必须接入 CMake（本项目不扫描目录）。
-- 类成员按职责拆成子结构体分组（如 `link_` / `pdo_` / `stats_`），不用注释标签分组。
-- 不为了“通用化”引入尚无第二个调用场景的抽象；不顺手重命名或整理不相关代码。
-
-## 注释与 Doxygen 风格
-
-- 对外可见的类/接口和关键实现使用多行 Doxygen `/** ... */`，用 `@brief` 描述职责；参数、返回值、异常确实有帮助时才写。
-- **禁止把 Doxygen 压缩成单行** `/** @brief ... */`。
-- 函数实现的说明放在实现所在的 `.cpp`，紧挨实现；头文件只在声明附近保留必需的简短契约。
-- 成员、函数原型、函数内部逻辑用 `//`。**分组标签（`// --- xxx ---`）一律不用。**
-- 注释解释“为什么这样做”、单位、线程约束、失败和回退语义；不要逐行翻译代码。
-- 短函数（一行 getter/setter）、构造函数、析构函数不写注释。
-- 改动文件时同步更新文件头的 `@version` 和 `@date`。
-- 日志一律用 `DUST_LOG_*` 宏，不用 `printf` / `std::cout`。失败分支必须有日志，且带上实际值与期望值。
-
-示例：
-
-```cpp
-/**
- * @brief 把输出镜像写进 IOmap，并发送一帧过程数据
- *
- * @return true=帧已提交
- */
-bool Send();
-```
-
-## 日志与调试台
-
-`DUST_LOG_*`（`shell/log/log.hpp`）：
-
-| 宏 | 用途 |
-| --- | --- |
-| `DUST_LOG_INF/ERR/OK/WRN` | 一次性日志，调用即打印 |
-| `DUST_LOG_DBG("名字", ...)` | 流式日志，**默认静默**，`log on <名字>` 后按分频打印 |
-
-运行时命令：
+## 常用 Shell 命令
 
 ```text
+# 流式日志（默认静默，1 kHz 可放心常驻）
 log list
-log on <name>
-log mode <name> on|off      # 纯文本（VOFA）与着色切换
+log on <name> [N]           # 开启日志流，可选每 N 拍打印 1 次
+log off <name>
+log mode <name> on|off      # 着色 / 纯文本（VOFA+、脚本解析）切换
+
+# 运行时热调变量（编译期类型推导 + 范围校验 + 同步回调）
 var list
 var get <name>
 var set <name> <value>
+
+# 线程与启动耗时治理
 thread list
 thread show <name>
 thread pause <name>
 thread resume <name>
 boot timing
+
+# 外部 IPC 接管管理
+ipc kick [target]
 ```
 
-## 配置、构建与运行
+---
+
+## 构建、运行与测试脚本
 
 ### 依赖
+C++17、CMake 3.16+、Python 3（分析脚本另需 `numpy`）、pthread、Eigen3、yaml-cpp、SOEM（`/usr/local/lib/libsoem.a`）。
 
-C++17、CMake 3.16+、Python 3（运行 Kconfig 前端）、pthread、Eigen3、yaml-cpp。启用 `DUST_COM_ETHERCAT` 时还需要系统安装的 SOEM（`/usr/local/lib/libsoem.a` + `/usr/local/include/soem/`）。
-
-### 构建
-
-```bash
-./cmd/build/dust build     # 配置 + 构建到 project/build
-./cmd/build/dust run       # 运行 project/build/project/dust_app
-
-# 或者把脚本目录加进 PATH
-export PATH="$PWD/cmd/build:$PATH"
-dust build
-dust run
-```
-
-手工构建：
+### 构建与运行
 
 ```bash
-cmake -S . -B project/build
-cmake --build project/build --parallel
+./cmd/build/build.sh        # Kconfig 求值 + 增量构建到 project/build/project/dust_app
+./cmd/build/run.sh          # 运行（EtherCAT 原始套接字需 sudo 提权）
 ```
 
-### 运行
+### 常用辨识与评估脚本（`scripts/`）
 
-```bash
-./project/build/project/dust_app
-```
-
-YAML 以当前工作目录为基准解析，**从仓库根运行**即可找到 `project/thread/<线程>/<文件>.yaml`。
-
-### 常见构建/运行问题
-
-| 现象 | 优先检查 |
+| 脚本 | 用途 |
 | --- | --- |
-| 配置阶段报 Kconfig 求值失败 | 报错会给出符号和出处；多半是依赖不满足却要求 `=y`，或符号名拼错 |
-| `CONFIG_*` 没生效 | `project/build/kconfig/` 是否更新；`project/build/CMakeCache.txt` 里是否有旧的 `KCONFIG_CONFIG` |
-| 报 `SOEM not found` | 系统是否装了 SOEM；或把 `CONFIG_DUST_COM_ETHERCAT` 关掉 |
-| 报 `bad file ...trd_ethercat.yaml` | YAML 解析基准不对：确认在仓库根运行，或设 `DUST_CONFIG_ROOT` |
-| 找不到网口 / 扫不到从站 | `ip -br link` 看哪个口有 `LOWER_UP`；用 `slaveinfo <口名>` 独立验证链路 |
-| 从站进不了 OP | 看驱动日志里的 SM2/SM3 长度与 CoE PDO 是否一致、`alstatus` 码 |
-| 新增源文件后符号未链接 | 检查对应 `target_sources()` 与该源文件所在功能的 `CONFIG_*` 是否为 `y` |
-| 注册的初始化/线程没有执行 | 注册源是否进入最终可执行文件，链接脚本是否保留注册段 |
-| Ctrl+C 后终端不恢复 | 检查 shell 的 `poll` 返回后是否判断了 `StopRequested()` |
+| `gimbal_identify_excite.sh` / `gimbal_identify_fit.py` | 上 Pitch 扫掠激励与积分辨识 |
+| `gimbal_small_yaw_excite.sh` / `gimbal_small_yaw_fit.py` | 小 Yaw 环内 `dither` 激励与模型拟合 |
+| `gimbal_big_yaw_excite.sh` / `gimbal_big_yaw_fit.py` | 大 Yaw `dither` 激励与模型拟合（含 `31.1 Hz` 共振） |
+| `gimbal_pitch_perf.py` | 上 Pitch 多角度静态保持抖动、翻转率与 `z3` 检测 |
+| `gimbal_up_autoaim_sim.py` | 上 Pitch `500 Hz` 模拟自瞄动态响应测试 |
+| `pitch_vision_track_eval.py` | 只读联合评估视觉 SHM 与 `gimbal_pitch_up` 跟踪效果 |
+| `pitch_ff_safe_sweep.py` / `pitch_lead_auto_sweep.py` | 带 `50 ms` 实时硬熔断与丢目标保护的自适应变步长寻优 |
+| `pitch_damping_audit.py` / `pitch_phys_id.py` | 阻尼抵消 FFT 审计与物理惯量/滞后辨识 |
+| `imu_delay_check.py` | 分层检测 EtherCAT、IMU 采样与 EKF 帧率及跳帧 |
+| `dust_ctl.py` | 通过 `/tmp/dust.sock` 注入单条或批量 shell 命令 |
+
+---
 
 ## 文档索引
 
 | 文档 | 内容 |
 | --- | --- |
-| [通讯驱动层与 EtherCAT 主站落地规划](doc/通讯驱动层与EtherCAT主站落地规划.md) | drivers 层骨架与 EtherCAT 落地步骤 |
-| [EtherCAT 主站重写规划](doc/EtherCAT主站重写规划.md) | 主站实现的分层与重写过程 |
-| [EtherCAT 首次进入 OP 缓慢调研](doc/EtherCAT首次进入OP缓慢调研.md) | 从站进入 OP 慢的原因排查 |
-| [EtherCAT 从站当前状态-给主站](doc/EtherCAT从站当前状态-给主站.md) | 从站身份、PDO 布局与主站侧对接说明 |
-| [子架构部署与父架构功能补齐规划](doc/子架构部署与父架构功能补齐规划.md) | 从视觉子架构到当前骨架的部署与补齐记录 |
-| [驱动层说明](drivers/README.md) | drivers 层边界、三类通讯形态与新增驱动四步 |
-| [构建脚本说明](cmd/build/README.md) | `dust` / `build.sh` / `run.sh` 参数 |
+| [快速开始](快速开始.md) | 目录职责、开发三步法、代码风格与常见坑 |
+| [云台与底盘实测物理极限与控制边界](doc/gimbal_physical_limits.md) | 三轴辨识参数、链路滞后账本、各参数安全区间与振荡边界 |
+| [上 Pitch 物理模型辨识与调参基准](doc/pitch_up_baseline.md) | `20 s` 扫掠辨识、频域裕度、静/动态与 `1 kHz` 同相前馈实测 |
+| [上 Pitch 评估与调参记录 (2026-12-25)](doc/pitch_up_tune_20261225.md) | 现场调参演进、FRF 辨识与滞后拆解全记录 |
+| [小 Yaw 辨识评估与前馈基准](doc/small_yaw_baseline.md) | 低速摩擦直测、`500 Hz` 同相前馈对比与 `12 Hz` 余振处理 |
+| [大 Yaw 物理模型辨识与控制基准](doc/big_yaw_baseline.md) | `20218` 帧 `dither` 辨识、`31.1 Hz` 共振峰与裕度表 |
+| [上行与控制频率对比](doc/ethercat_imu_freq_comparison.md) | EtherCAT / IMU / EKF / 云台各链路频率对照 |
+| [云台问题与待办清单](doc/gimbal_issues_todo.md) | 已知问题状态与待办记录 |
+| [上位机 Bootloader 与 PDO 协议适配规划](doc/上位机Bootloader与PDO协议适配规划.md) | 协议与 OTA 状态机设计 |
+| [主机 OTA 集成指南](doc/host_ota_integration_guide.md) | 固件 OTA 集成流程 |
+| [驱动层说明](drivers/README.md) | drivers 层边界、通讯形态与新增驱动四步 |
+| [构建脚本说明](cmd/build/README.md) | `dust` / `build.sh` / `run.sh` / `auto_run.sh` 参数 |
 
 ---
 

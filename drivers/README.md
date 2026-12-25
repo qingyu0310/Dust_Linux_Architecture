@@ -1,50 +1,47 @@
 # drivers —— 底层通讯/设备驱动层
 
-> 靠近硬件与总线协议的实现层。`modules/` 用它，它不用任何人。
+> 靠近硬件、总线与进程间通讯协议的适配层。`modules/` 和 `project/thread/` 用它，它不认识任何业务。
 
 ---
 
 ## 1. 放什么
 
-打开设备、收发字节/帧、维护总线状态机、把硬件错误翻成返回值。
+打开设备/共享内存、收发字节/帧、维护总线或同步状态机、把底层错误翻成返回值。
 
-判据：**这段代码如果换一块板卡就要改，它属于 drivers。**
+判据：**这段代码如果换一块板卡或传输介质就要改，它属于 `drivers/`。**
 
 ## 2. 不放什么
 
 | 不放 | 归哪 |
-|---|---|
+| --- | --- |
 | 目标选择、状态机编排、业务策略 | `project/thread/` |
-| PDO 语义、设备能力契约（IMU/电机/遥控） | `modules/` |
-| 纯计算（PID、滤波、解算） | `algorithm/` |
+| PDO 语义、设备能力契约（IMU / 电机 / 遥控） | `modules/` |
+| 纯计算（LQR、LESO、PID、滤波、姿态解算） | `algorithm/` |
 | 线程间消息契约 | `topic/` |
 
-## 3. 三类通讯形态
+## 3. 当前已落地驱动
 
-新增驱动先归类，再决定落哪个目录、用哪个符号前缀。
+| 路径 | 形态 | 能力 |
+| --- | --- | --- |
+| `communication/ethercat/ecat.hpp` | 周期过程数据 | 基于 SOEM 的 `Ecat<Out, In>` 模板主站（1 kHz DC SYNC0、长度校验、WKC 监控、不绑定具体 PDO 结构） |
+| `communication/shm/` | 零拷贝共享内存 | `ShmMailbox` 双向 `seqlock` 邮箱（`mailbox_protocol.hpp`，协议 `0x48520003`，总长 `88 B`，用于 500 Hz 视觉通信） |
+
+## 4. 新增通讯形态与步骤
 
 | 形态 | 特征 | 落点 | Kconfig 前缀 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 字节流 | 无序字节，有接收事件，需要缓冲 | `communication/stream/{uart,usb,rs485}/` | `DUST_COM_UART` / `DUST_COM_USB` / `DUST_COM_RS485` |
 | 报文 | 定长帧 + ID，有丢帧语义 | `communication/can/` | `DUST_COM_CAN` |
-| 周期过程数据 | 固定周期整帧交换，无队列无事件 | `communication/ethercat/` | `DUST_COM_ETHERCAT` |
+| 周期过程数据 | 固定周期整帧交换 | `communication/ethercat/` | `DUST_COM_ETHERCAT` |
+| 共享内存 | 进程间零拷贝双工槽 | `communication/shm/` | 随视觉/通信装配 |
 
-设备类（GPIO / PWM）落 `device/{gpio,pwm}/`，前缀 `DUST_DEV_*`。
-
-## 4. 新增一个驱动的四步
-
+新增驱动四步：
 1. `Kconfig` 加 `config DUST_COM_<名字>`（`default n`）
-2. 建目录 `communication/<名字>/`，写 `<名字>.hpp` + `<名字>.cpp`
+2. 建目录 `communication/<名字>/`，实现 `<名字>.hpp`（及可选 `.cpp`）
 3. `CMakeLists.txt` 加 `if(CONFIG_DUST_COM_<名字>)` 块，源文件挂 `framework_drivers`
 4. 业务层在 `project/Kconfig` 里 `select DUST_COM_<名字>`
 
-## 5. 不立抽象层
+## 5. 设计约束
 
-**没有第二个实现者之前，不写公共基类。**
-
-只有一个实现时，抽象的形状靠猜；等第二个实现出现，两者的共同点才是真共同点。
-判据与 `doc/shell下层形态与thread绝对调度规划.md` 的「何时才该拆」同源。
-
-## 6. 日志
-
-一律 `DUST_LOG_*`（`shell/log/log.hpp`），不用 `printf`/`std::cout`。
+- **没有第二个实现者之前，不写公共基类。**
+- 日志一律使用 `DUST_LOG_*`（`shell/log/log.hpp`），不用 `printf` / `std::cout`。

@@ -26,12 +26,12 @@ up_pitch:
   fric_coulomb: 0.24
   fric_viscous: 0.00
   fric_smooth: 0.40
-  ff_vel: 0.68
-  ff_acc: 1.50
+  ff_vel: 0.64
+  ff_acc: 1.20
   ff_lead_ms: 0.0
 ```
 
-> **重要提醒**：`ff_vel: 0.68, ff_acc: 1.50` 是基于 **同相 `pos + vel + acc` 参考**（含 `12 Hz / 10 Hz` 前馈一阶低通 + 实测 `11 ms` 滞后）通过频域解析逆模型 $T(j\omega_{2.7}) = 1 + 0j$ 求解并在真机细调的最优值。如果视觉侧尚未修复 `planner.cpp` 里 `PITCH_COMMAND_STEP=7`（70 ms）与 `pitch_vel`（10 ms）/ `pitch_acc`（0 ms）的时间索引错位，联调前请先将 `ff_vel` 设为 `0.55`、`ff_acc` 设为 `0.00`。
+> **说明**：`1 kHz` 同相正弦模拟下最优为 `ff_vel: 0.68, ff_acc: 1.50`（`2.7 Hz ±3° RMS = 0.109°`）；实机大机动（`gyro_z std ≈ 35 °/s`）下回调至 **`ff_vel: 0.64, ff_acc: 1.20`** 后彻底消除 `6.2 / 7.4 Hz` 耦合振动（`RMS = 0.300°, max = 0.980°, 0.0/s` 过零）。前馈一阶低通必须保持 **`12.0 / 10.0 Hz`**（实测放宽到 `22/16 Hz` 会激起 `6.8 Hz` 正反馈）。
 
 ---
 

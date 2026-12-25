@@ -12,16 +12,16 @@ small_yaw:
   direction: 1.0
   zero_offset_deg: 9.07999992
   torque_max: 7.0
-  lqr_k: [16.00, 0.85]
-  eso_bandwidth: 8.0
+  lqr_k: [15.00, 0.75]
+  eso_bandwidth: 5.5
   eso_b0: 54.127
   fric_coulomb: 0.20
   fric_smooth: 0.80
-  ff_vel: 1.15
+  ff_vel: 1.10
   ff_acc: 0.50
 ```
 
-> **联调提醒**：`ff_vel: 1.15, ff_acc: 0.50` 是基于 **同相低噪声 `pos + vel + acc`** 测得的动态最优值。若实机视觉 `yaw_acc` 仍频繁打满 `±100 rad/s²` 且未加低通，联调时建议先将 `ff_acc` 退回 `0.10` 以避免高频极限环（详见 `doc/gimbal_physical_limits.md` 第 3.1 节）。
+> **实机微调更新**：将 `lqr_k` 与 `eso_bandwidth` 由 `[16.00, 0.85] / 8.0` 收稳至 **`[15.00, 0.75] / 5.5`** 后彻底消除了动完停下的 `11.9 ~ 13.4 Hz` 欠阻尼余振；实机自瞄微调 `ff_vel: 1.15 → 1.10` 后 **`RMS = 0.271°, p95 = 0.580°, max = 0.890°, lag = +7.9 ms, 过零 = 5.7/s, mode=2 占比 74.7%`**。
 
 ---
 
