@@ -34,7 +34,7 @@ small_yaw:
   freeze_div: 1.0
   fric_coulomb: 0.20
   fric_smooth: 0.80
-  ff_vel: 1.15
+  ff_vel: 1.10
   ff_acc: 0.50
   target_vel_max: 8.0
   target_vel_lpf_hz: 20.0
@@ -57,7 +57,7 @@ up_pitch:
   fric_coulomb: 0.24
   fric_viscous: 0.00
   fric_smooth: 0.40
-  ff_vel: 0.68
+  ff_vel: 0.72
   ff_acc: 1.50
   ff_lead_ms: 0.0
 down_pitch:
