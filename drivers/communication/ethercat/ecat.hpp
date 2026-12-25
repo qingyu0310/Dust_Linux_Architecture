@@ -61,9 +61,11 @@ enum class SyncMode : uint32_t
  */
 struct Config
 {
-    std::string interface_name = "";                // 网口名；留空=自动选第一个有载波的网口
-    SyncMode    sync_mode      = SyncMode::SmSync;  // 同步模式
-    uint32_t    rx_timeout_us  = 2000;              // 单次接收超时（µs）
+    std::string interface_name    = "";                // 网口名；留空=自动选第一个有载波的网口
+    SyncMode    sync_mode         = SyncMode::SmSync;  // 同步模式
+    uint32_t    rx_timeout_us     = 2000;              // 单次接收超时（µs）
+    uint32_t    dc_sync0_cycle_ns = 1000000;           // DC SYNC0 周期（ns，默认 1 ms）
+    int32_t     dc_sync0_shift_ns = 250000;            // DC SYNC0 相位偏移（ns，默认 250 µs）
 };
 
 /**
@@ -707,7 +709,27 @@ private:
             return false;
         }
 
-        DUST_LOG_INF("ecat: DC configured");
+        for (int index = 1; index <= ctx->slavecount; ++index)
+        {
+            const auto& sl = ctx->slavelist[index];
+            ecx_dcsync0(ctx, static_cast<uint16>(index), TRUE, config_.dc_sync0_cycle_ns, config_.dc_sync0_shift_ns);
+
+            uint8_t  sync_act = 0;
+            uint32_t cycle0   = 0;
+            const int w1 = ecx_FPRD(&ctx->port, sl.configadr, ECT_REG_DCSYNCACT, sizeof(sync_act), &sync_act, EC_TIMEOUTRET3);
+            const int w2 = ecx_FPRD(&ctx->port, sl.configadr, ECT_REG_DCCYCLE0, sizeof(cycle0), &cycle0, EC_TIMEOUTRET3);
+            DUST_LOG_INF("ecat: slave %d DC hasdc=%u DCactive=%u syncact=0x%02x(wkc=%d) cycle0=%u ns(wkc=%d)",
+                         index,
+                         static_cast<unsigned>(sl.hasdc),
+                         static_cast<unsigned>(sl.DCactive),
+                         static_cast<unsigned>(sync_act), w1,
+                         static_cast<unsigned>(etohl(cycle0)), w2);
+        }
+
+        DUST_LOG_INF("ecat: DC SYNC0 configured (slaves=%d, cycle=%u ns, shift=%d ns)",
+                     ctx->slavecount,
+                     static_cast<unsigned>(config_.dc_sync0_cycle_ns),
+                     static_cast<int>(config_.dc_sync0_shift_ns));
 
         return true;
     }

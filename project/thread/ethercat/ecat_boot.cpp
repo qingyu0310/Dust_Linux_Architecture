@@ -405,8 +405,8 @@ bool NeedOtaUpdateForApp(uint32_t mcu_fw_version, uint32_t mcu_git_hash, FlashSo
         return false;
     }
 
-    // 调试器手动烧录且无更新 Release 时，保留调试环境、禁止自动覆盖
-    if (flash_source == FlashSource::Manual && fw_.release_ts > 0 && fw_.release_ts <= mcu_ota_timestamp)
+    // 调试器手动烧录且无更新 Release 时（含本地无 release_ts），保留调试环境、禁止自动覆盖
+    if (flash_source == FlashSource::Manual && (fw_.release_ts == 0 || fw_.release_ts <= mcu_ota_timestamp))
     {
         return false;
     }

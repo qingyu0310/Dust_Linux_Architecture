@@ -43,7 +43,7 @@ using topic::boot_state::FlashSource;
 
 constexpr uint32_t kFeedbackMagic = 0x31424450;  // "PDB1"，小端读为 50 44 42 31
 
-#pragma pack(push, 1)
+#pragma pack(push, 4)
 
 /**
  * @brief TxPDO 反馈头（偏移 0，16 B，前 10 B 与 Bootloader 对齐）
@@ -86,8 +86,8 @@ static constexpr uint16_t kFrictionCommandOffset  = kMotorCommandOffset + sizeof
 static constexpr uint16_t kFeederCommandOffset    = kFrictionCommandOffset + sizeof(FrictionCommand);
 static constexpr uint16_t kGimbalCommandOffset    = kFeederCommandOffset + sizeof(FeederCommand);
 
-// 保留区长度：由总长与已用块推导（+192 fw_version +196 git_hash +200 flash_source +201 ota_timestamp 共 17 B）
-static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - 17;
+// 保留区长度：由总长与已用块推导（+228 fw_version +232 git_hash +236 flash_source +237 fw_reserved[3] +240 ota_timestamp 共 20 B）
+static constexpr uint16_t kInputsPaddingBytes   = kPdoBytes - kGimbalFeedbackOffset - sizeof(GimbalFeedback) * kGimbalCount - 20;
 static constexpr uint16_t kOutputsReservedBytes = kPdoBytes - kGimbalCommandOffset - sizeof(GimbalCommand);
 
 /**
@@ -97,18 +97,19 @@ struct PdoInputs
 {
     FeedbackHeader    header;                            // 偏移 +0
     RemoteFeedback    remote;                            // 偏移 +16
-    ImuFeedback       imu;                               // 偏移 +45
+    ImuFeedback       imu;                               // 偏移 +48
 	
-    DjiMotorFeedback  motor_feedback[kDjiMotorCount];    // 偏移 +77，槽 0–3 对应 CAN1 0x201–0x204
-    DjiMotorFeedback  friction_feedback[kFrictionCount]; // 偏移 +113，槽 0–1 对应 CAN3 0x201–0x202
-    DjiMotorFeedback  feeder_feedback;                   // 偏移 +131，CAN0 C610 0x204
-    GimbalFeedback    gimbal_feedback[kGimbalCount];     // 偏移 +140
+    DjiMotorFeedback  motor_feedback[kDjiMotorCount];    // 偏移 +80，槽 0–3 对应 CAN1 0x201–0x204
+    DjiMotorFeedback  friction_feedback[kFrictionCount]; // 偏移 +128，槽 0–1 对应 CAN3 0x201–0x202
+    DjiMotorFeedback  feeder_feedback;                   // 偏移 +152，CAN0 C610 0x204
+    GimbalFeedback    gimbal_feedback[kGimbalCount];     // 偏移 +164
 
-    uint32_t          fw_version;                        // 偏移 +192：(dirty<<24)|(major<<16)|(minor<<8)|patch
-    uint32_t          git_hash;                          // 偏移 +196：Git 8 位短 hash
-    FlashSource       flash_source;                      // 偏移 +200：固件来源（0=Unknown, 1=Ota, 2=Manual）
-    uint64_t          ota_timestamp;                     // 偏移 +201：最近一次成功 OTA 的上位机时间戳（Unix 秒）
-    uint8_t           padding[kInputsPaddingBytes];      // 偏移 +209，补齐到 256 B
+    uint32_t          fw_version;                        // 偏移 +228：(dirty<<24)|(major<<16)|(minor<<8)|patch
+    uint32_t          git_hash;                          // 偏移 +232：Git 8 位短 hash
+    FlashSource       flash_source;                      // 偏移 +236：固件来源（0=Unknown, 1=Ota, 2=Manual）
+    uint8_t           fw_reserved[3];                    // 偏移 +237：8 字节对齐填充
+    uint64_t          ota_timestamp;                     // 偏移 +240：最近一次成功 OTA 的上位机时间戳（Unix 秒）
+    uint8_t           padding[kInputsPaddingBytes];      // 偏移 +248，补齐到 256 B
 
     /**
      * @brief 校验本帧 magic
@@ -129,8 +130,8 @@ struct PdoOutputs
     ChassisCommand    chassis_command;                 // 偏移 +12
     FrictionCommand   friction_command;                // 偏移 +20
     FeederCommand     feeder_command;                  // 偏移 +24
-    GimbalCommand     gimbal_command;                  // 偏移 +26
-    uint8_t           reserved[kOutputsReservedBytes]; // 偏移 +46，补齐到 256 B
+    GimbalCommand     gimbal_command;                  // 偏移 +28
+    uint8_t           reserved[kOutputsReservedBytes]; // 偏移 +48，补齐到 256 B
 
     /**
      * @brief 组一帧 RxPDO：命令头 + 底盘 + 发射机构（摩擦轮+拨弹盘）+ 云台力矩命令，预留区保持全零
@@ -167,20 +168,22 @@ static_assert(sizeof(RawPdo)            == kPdoBytes, "RawPdo must be 256 bytes"
 static_assert(sizeof(PdoInputs)         == kPdoBytes, "TxPDO must be 256 bytes");
 static_assert(sizeof(PdoOutputs)        == kPdoBytes, "RxPDO must be 256 bytes");
 
-static_assert(offsetof(PdoInputs, remote) == kRemoteOffset, "RemoteFeedback must start at kRemoteOffset");
-static_assert(offsetof(PdoInputs, imu)    == kImuOffset, "ImuFeedback must start at kImuOffset");
-static_assert(offsetof(PdoInputs, motor_feedback) == kMotorFeedbackOffset, "DjiMotorFeedback must start at kMotorFeedbackOffset");
-static_assert(offsetof(PdoInputs, friction_feedback) == 113, "friction_feedback must be at offset 113");
-static_assert(offsetof(PdoInputs, feeder_feedback) == 131, "feeder_feedback must be at offset 131");
-static_assert(offsetof(PdoInputs, gimbal_feedback) == 140, "GimbalFeedback must start at offset 140");
-static_assert(offsetof(PdoInputs, fw_version) == 192, "fw_version must be at offset 192");
-static_assert(offsetof(PdoInputs, git_hash) == 196, "git_hash must be at offset 196");
-static_assert(offsetof(PdoInputs, flash_source) == 200, "flash_source must be at offset 200");
-static_assert(offsetof(PdoInputs, ota_timestamp) == 201, "ota_timestamp must be at offset 201");
-static_assert(offsetof(PdoOutputs, chassis_command)  == kMotorCommandOffset, "chassis command must start at kMotorCommandOffset");
+static_assert(offsetof(PdoInputs, remote) == 16, "RemoteFeedback must start at 16");
+static_assert(offsetof(PdoInputs, imu)    == 48, "ImuFeedback must start at 48");
+static_assert(offsetof(PdoInputs, motor_feedback) == 80, "DjiMotorFeedback must start at 80");
+static_assert(offsetof(PdoInputs, friction_feedback) == 128, "friction_feedback must be at offset 128");
+static_assert(offsetof(PdoInputs, feeder_feedback) == 152, "feeder_feedback must be at offset 152");
+static_assert(offsetof(PdoInputs, gimbal_feedback) == 164, "GimbalFeedback must start at offset 164");
+static_assert(offsetof(PdoInputs, fw_version) == 228, "fw_version must be at offset 228");
+static_assert(offsetof(PdoInputs, git_hash) == 232, "git_hash must be at offset 232");
+static_assert(offsetof(PdoInputs, flash_source) == 236, "flash_source must be at offset 236");
+static_assert(offsetof(PdoInputs, ota_timestamp) == 240, "ota_timestamp must be at offset 240");
+static_assert(offsetof(PdoInputs, padding) == 248, "padding must be at offset 248");
+static_assert(offsetof(PdoOutputs, chassis_command)  == 12, "chassis command must start at 12");
 static_assert(offsetof(PdoOutputs, friction_command) == 20, "FrictionCommand must be at offset 20");
 static_assert(offsetof(PdoOutputs, feeder_command) == 24, "FeederCommand must be at offset 24");
-static_assert(offsetof(PdoOutputs, gimbal_command) == 26, "GimbalCommand must be at offset 26");
+static_assert(offsetof(PdoOutputs, gimbal_command) == 28, "GimbalCommand must be at offset 28");
+static_assert(offsetof(PdoOutputs, reserved) == 48, "reserved must be at offset 48");
 
 namespace app
 {

@@ -239,7 +239,10 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
  */
 bool thread_init()
 {
-    config_.interface_name = "enp3s0";
+    config_.interface_name    = "enp3s0";
+    config_.sync_mode         = SyncMode::Dc;
+    config_.dc_sync0_cycle_ns = 1000000;   // 1 ms
+    config_.dc_sync0_shift_ns = 250000;    // 250 µs
 
     while (!init::SignalStopRequested() && !ecat_.Init(config_))
     {

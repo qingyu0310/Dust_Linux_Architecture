@@ -98,18 +98,18 @@ public:
     {
         world_ref_ = Wrap(world_ref_ + in.remote_yaw * kYawRateLimitRad * in.dt);
 
-        // 底盘朝向：四轮编码器实测角速度直接作为瞬时无滞后前馈，剩余打滑残差经 5 Hz 两级低通平滑修补
+        // 底盘朝向：暂时屏蔽大 yaw 主动抵消底盘旋转，仅保留超软限溢出推大 yaw
         const float base = Wrap(in.world_yaw - in.big_joint - in.small_joint);
-        if (!base_ready_)
-        {
-            prev_base_  = base;
-            base_ready_ = true;
-        }
-        const float raw_delta_base = Wrap(base - prev_base_);
-        prev_base_                 = base;
-        const float ff_delta_base  = in.chassis_omega * in.dt;
-        const float slip_delta     = Wrap(raw_delta_base - ff_delta_base);
-        const float comp_slip      = base_lpf_.Update(slip_delta, in.dt);
+        // if (!base_ready_)
+        // {
+        //     prev_base_  = base;
+        //     base_ready_ = true;
+        // }
+        // const float raw_delta_base = Wrap(base - prev_base_);
+        // prev_base_                 = base;
+        // const float ff_delta_base  = in.chassis_omega * in.dt;
+        // const float slip_delta     = Wrap(raw_delta_base - ff_delta_base);
+        // const float comp_slip      = base_lpf_.Update(slip_delta, in.dt);
 
         const float body_ref = Wrap(world_ref_ - base);
 
@@ -118,15 +118,18 @@ public:
         const float soft_limit  = kSmallSoftLimitRad * limit_scale;
 
         // 目标需求给到小轴；超出当前动态软限的部分推给大轴参考
-        const float pre_big_ref     = Wrap(big_ref_ - ff_delta_base - comp_slip);
-        const float small_required  = Wrap(body_ref - pre_big_ref);
+        // const float pre_big_ref     = Wrap(big_ref_ - ff_delta_base - comp_slip);
+        const float small_required  = Wrap(body_ref - big_ref_);
         const float small_allocated = std::clamp(small_required, -soft_limit, soft_limit);
         const float excess          = small_required - small_allocated;
-        const float big_step        = -ff_delta_base - comp_slip + excess;
+        // const float big_step        = -ff_delta_base - comp_slip + excess;
 
-        big_ref_ = Wrap(big_ref_ + big_step);
-        const float raw_extra_vel = (in.dt > 1e-5f) ? ((-comp_slip + excess) / in.dt) : 0.0f;
-        const float big_vel       = -in.chassis_omega + big_vel_lpf_.Update(raw_extra_vel, in.dt);
+        if (excess != 0.0f)
+        {
+            big_ref_ = Wrap(big_ref_ + excess);
+        }
+        const float raw_extra_vel = (in.dt > 1e-5f) ? (excess / in.dt) : 0.0f;
+        const float big_vel       = big_vel_lpf_.Update(raw_extra_vel, in.dt);
 
         return Output { big_ref_, big_vel, small_allocated, world_ref_ };
     }

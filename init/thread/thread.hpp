@@ -474,6 +474,8 @@ private:
                 throw std::runtime_error("cannot set thread name");
             }
 
+            auto next_tick = std::chrono::steady_clock::now();
+
             while (!StopRequested())
             {
                 if (!WaitWhilePaused())
@@ -542,7 +544,17 @@ private:
 
                 if (task_.period.count() > 0)
                 {
-                    Sleep(task_.period);
+                    next_tick += task_.period;
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now < next_tick)
+                    {
+                        std::this_thread::sleep_until(next_tick);
+                    }
+                    else
+                    {
+                        // 已超时则对齐当前时刻，避免连续追赶导致突发连发
+                        next_tick = now;
+                    }
                 }
             }
         }
