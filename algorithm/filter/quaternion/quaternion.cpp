@@ -196,51 +196,91 @@ void QuaternionEkf::Update(const Sample& sample)
         state_.w[2] = sample.gyro[2] - state_.bg[2];
     }
 
-    // EKF 预测 + 校正（首帧跳过）
+    // Mahony 四元数互补滤波（替代易死锁/发散的 chi2_th=1e-8f EKF 门控）
+    // 1. 仅使用归一化重力方向 g_est = h(q) 与实测归一化加速度 z = a/|a| 做叉积误差；
+    // 2. |a| 落在 [a_ref - a_tol, a_ref + a_tol] 内时持续融合重力（运动中也不再断线漂移）；
+    // 3. |a| 超出容差（急加减速/离心冲击）时仅用陀螺仪积分，避免被外力拉偏。
     {
-        EKF::Ctrl u;
-        u << state_.w[0] * dt, state_.w[1] * dt, state_.w[2] * dt, dt;
-        ekf_.SetU(u);
+        float q0 = state_.q[0];
+        float q1 = state_.q[1];
+        float q2 = state_.q[2];
+        float q3 = state_.q[3];
 
-        if (state_.upd_cnt > 0)
+        float wx = state_.w[0];
+        float wy = state_.w[1];
+        float wz = state_.w[2];
+
+        const bool accel_valid = (state_.a_norm > 1.0f) &&
+                                 (fabsf(state_.a_norm - config_.a_ref) < config_.a_tol);
+        const bool quiet = accel_valid && (state_.w_norm < 0.05f);
+
+        state_.quiet_time = quiet ? std::min(state_.quiet_time + dt, config_.recovery_time) : 0.0f;
+
+        if (state_.upd_cnt > 0 && accel_valid)
         {
-            ekf_.Predict();
+            // 归一化观测重力方向（体坐标系）
+            const float a_inv = InverseSqrt(state_.a[0] * state_.a[0] + state_.a[1] * state_.a[1] + state_.a[2] * state_.a[2]);
+            const float ax = state_.a[0] * a_inv;
+            const float ay = state_.a[1] * a_inv;
+            const float az = state_.a[2] * a_inv;
 
-            // stable 的 0.3 rad/s 阈值过宽，不能直接据此解除卡方门控。
-            const bool quiet    = state_.w_norm < 0.02f && fabsf(state_.a_norm - config_.a_ref) < 0.2f;
-            state_.quiet_time   = quiet ? std::min(state_.quiet_time + dt, config_.recovery_time) : 0.0f;
-            const bool recovery = quiet && state_.quiet_time >= config_.recovery_time;
+            // 当前四元数预测的重力方向 h(q)
+            const float vx = 2.0f * (q1 * q3 - q0 * q2);
+            const float vy = 2.0f * (q0 * q1 + q2 * q3);
+            const float vz = q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3;
 
-            // 运动时保留原门控；持续严格静止后，允许缓慢消除累积倾角误差。
-            const float limit = recovery ? std::numeric_limits<float>::infinity() : state_.chi2_th;
+            // 叉积误差 e = a × v（将预测重力方向拉向实测重力方向）
+            const float ex = ay * vz - az * vy;
+            const float ey = az * vx - ax * vz;
+            const float ez = ax * vy - ay * vx;
 
-            // 单位四元数的小转角约为 2*|dq|，预留余量保证归一化后仍满足限速。
-            const float max_step = 0.49f * config_.correction_rate / kRadToDeg * dt;
-            ekf_.SetGainScale(1.0f);
-
-            const bool accepted = ekf_.UpdateWithGate(limit, state_.converg && !recovery, max_step);
-            state_.chi2    = ekf_.GetChi2();
-            state_.k_scale = ekf_.GetGainScale();
-
-            if (accepted)
+            // 自适应比例增益：静止恢复期快速收敛，正常运动期温和纠偏不拉晃
+            // 急加减速（|a| 偏离 a_ref > 0.8）时进一步降低权重，抗离心加速度
+            const float err_mag = fabsf(state_.a_norm - config_.a_ref);
+            float kp = quiet ? 2.5f : 0.6f;
+            if (!quiet && err_mag > 0.8f)
             {
-                state_.err_cnt = 0;
-                if (state_.chi2 < 0.5f * state_.chi2_th) state_.converg = true;
-            } else {
-                state_.err_cnt++;
+                kp *= 0.25f;
             }
-        }
-    }
 
-    // 校正和回退完成后单位化，只写后验，不覆盖本帧先验。
-    {
-        auto x = ekf_.GetX();
+            wx += kp * ex;
+            wy += kp * ey;
+            wz += kp * ez;
+
+            state_.k_scale = kp;
+            state_.chi2    = ex * ex + ey * ey + ez * ez;
+            state_.err_cnt = 0;
+            state_.converg = true;
+        }
+        else
+        {
+            state_.k_scale = 0.0f;
+            state_.err_cnt++;
+        }
+
+        // RK1 四元数积分 + 单位化
+        const float hx = 0.5f * wx * dt;
+        const float hy = 0.5f * wy * dt;
+        const float hz = 0.5f * wz * dt;
+
+        const float nq0 = q0 + (-q1 * hx - q2 * hy - q3 * hz);
+        const float nq1 = q1 + ( q0 * hx + q2 * hz - q3 * hy);
+        const float nq2 = q2 + ( q0 * hy - q1 * hz + q3 * hx);
+        const float nq3 = q3 + ( q0 * hz + q1 * hy - q2 * hx);
+
+        EKF::State x;
+        x << nq0, nq1, nq2, nq3;
         NormalizeQuaternion(x);
         ekf_.SetPosteriorState(x);
 
-        state_.q[0]  = x(0); state_.q[1]  = x(1);
-        state_.q[2]  = x(2); state_.q[3]  = x(3);
+        state_.q[0] = x(0);
+        state_.q[1] = x(1);
+        state_.q[2] = x(2);
+        state_.q[3] = x(3);
+    }
 
+    // 欧拉角提取（沿用原有约定）
+    {
         const float q0 = state_.q[0], q1 = state_.q[1];
         const float q2 = state_.q[2], q3 = state_.q[3];
 

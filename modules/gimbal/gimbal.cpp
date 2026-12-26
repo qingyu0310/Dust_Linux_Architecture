@@ -307,6 +307,24 @@ void GimbalManager::LogTickDebug(const TickContext& ctx, const Output& out) cons
                  static_cast<double>(ctx.feedback.motor[up].torque),
                  static_cast<unsigned>(ctx.feedback.motor[up].status),
                  static_cast<double>(ctx.dt));
+
+    // 单行同步对比：IMU 姿态 vs 电机编码器（同一拍，零时差）
+    const motor::Joint up_j = pitch_up_.ToJoint(ToMotor(ctx.feedback.motor[up]));
+    const float enc_yaw_deg = (ctx.big_joint.position + ctx.small_joint.position) * kRadToDeg;
+    const float acc_norm    = std::sqrt(ctx.attitude.accel[0] * ctx.attitude.accel[0] +
+                                        ctx.attitude.accel[1] * ctx.attitude.accel[1] +
+                                        ctx.attitude.accel[2] * ctx.attitude.accel[2]);
+    DUST_LOG_DBG("gimbal_cmp",
+                 "imu_p=%.2f enc_p=%.2f imu_y=%.2f enc_y=%.2f roll=%.2f g=%.2f/%.2f/%.2f |a|=%.2f",
+                 static_cast<double>(ctx.attitude.pitch),
+                 static_cast<double>(up_j.position * kRadToDeg),
+                 static_cast<double>(ctx.attitude.YawRad() * kRadToDeg),
+                 static_cast<double>(enc_yaw_deg),
+                 static_cast<double>(ctx.attitude.roll),
+                 static_cast<double>(ctx.attitude.gyro[0]),
+                 static_cast<double>(ctx.attitude.gyro[1]),
+                 static_cast<double>(ctx.attitude.gyro[2]),
+                 static_cast<double>(acc_norm));
 }
 
 void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::imu::Attitude& attitude, float dt, Output& out)
@@ -421,10 +439,8 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     {
         out.torque[down] = pitch_down_.Step(down_raw, PitchDownInput{ ctx.targets.down, ctx.dithers.down }, ctx.dt);
     }
-    // 临时编码器闭环：规避异常 ICM-42688P-HXY IMU（换芯片后可切回 attitude.pitch / attitude.gyro[1]）
-    const motor::Joint up_joint = pitch_up_.ToJoint(ToMotor(feedback.motor[up]));
     out.torque[up]      = pitch_up_.Step(ToMotor(feedback.motor[up]),
-                                         PitchUpInput{ up_joint.position, up_joint.omega, ctx.targets.up, ctx.vision_ff.pitch_vel, ctx.vision_ff.pitch_acc },
+                                         PitchUpInput{ attitude.pitch * kDegToRad, attitude.gyro[1], ctx.targets.up, ctx.vision_ff.pitch_vel, ctx.vision_ff.pitch_acc },
                                          ctx.dt);
     out.down_pitch_done = pitch_down_.Reached(ctx.down_joint, (ctx.lift_cmd != 0) ? (45.0f * kDegToRad) : 0.0f);
 

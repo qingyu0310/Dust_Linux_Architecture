@@ -83,13 +83,13 @@ public:
         // 卡方检验门控
         float chi2_th       = 1e-8f;        // 卡方检验阈值，χ² 超此值认为观测异常
         uint32_t div_limit  = 50;           // 发散判定次数阈值
-        float recovery_time = 1.0f;         // 严格静止持续此秒数后允许倾角恢复
-        float correction_rate = 1.0f;       // 观测导致的姿态校正速率上限 (deg/s)
+        float recovery_time = 0.5f;         // 严格静止持续此秒数后允许倾角恢复
+        float correction_rate = 10.0f;      // 观测导致的姿态校正速率上限 (deg/s)
 
         // 稳定检测
         float w_stable_th   = 0.3f;         // 角速度稳定阈值 (rad/s)
         float a_ref         = 9.8f;         // 加速度稳定参考值，重力加速度常量
-        float a_tol         = 0.5f;         // 加速度稳定容差
+        float a_tol         = 1.8f;         // 加速度稳定容差（兼容 HXY 芯片 ±15% 灵敏度离散）
 
     };
 
@@ -107,11 +107,11 @@ public:
         float    bgz_sum = 0.0f;            // 静止期 gz 累积和（滑动均值用）
         uint32_t bgz_cnt = 0;               // 静止期 gz 样本计数
 
-        float q [4]   {1.0f, 0.0f, 0.0f, 0.0f};    // 姿态四元数
-        float bg[3]   {0.0f, 0.0f, 0.0f};              // 陀螺零偏
-        float w [3]   {0.0f, 0.0f, 0.0f};              // 去偏角速度 ω = ω_raw - bg
-        float a [3]   {0.0f, 0.0f, 0.0f};              // 加速度（LPF 后）
-        float oc[3]   {0.0f, 0.0f, 0.0f};              // 方向余弦
+        float q [4]   {1.0f, 0.0f, 0.0f, 0.0f};    		// 姿态四元数
+        float bg[3]   {0.0f, 0.0f, 0.0f};              	// 陀螺零偏
+        float w [3]   {0.0f, 0.0f, 0.0f};              	// 去偏角速度 ω = ω_raw - bg
+        float a [3]   {0.0f, 0.0f, 0.0f};              	// 加速度（LPF 后）
+        float oc[3]   {0.0f, 0.0f, 0.0f};              	// 方向余弦
 
         float alpha   = 0.0f;               // 加速度 LPF 系数
         float w_norm  = 0.0f;               // 角速度幅值 |ω|
