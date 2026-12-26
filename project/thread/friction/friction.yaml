@@ -1,16 +1,34 @@
 friction:
   wheel_dir: [1.0, -1.0]
+  wheel_radius_m: 0.03
+  default_bullet_speed: 15.0
   j_eq_kt: [0.002317, 0.002075]
   fric_b_kt: [0.000363, 0.000104]
   fric_c_kt: [0.008624, 0.199065]
-  loop_wn: 40.0
-  loop_zeta: 1.0
-  current_max_a: 15.0
-  integral_max_a: 3.0
+  loop_wn: 60.0
+  loop_zeta: 1.1
+  current_max_a: 18.0
+  integral_max_a: 1.5
+  sync_kp: 0.03
+  boost_deadband: 10.0
+  boost_kp: 0.22
   feeder_ready_min: 50.0
 feeder:
+  diameter_m: 0.069
+  default_speed: 0.3
+  kt_nm_per_a: 0.18
   j_eq_kt: 0.002983
   fric_c_kt: 0.080312
-  wn: 30.0
+  wn: 55.0
   cur_max_a: 8.0
-  int_max_a: 3.0
+  int_max_a: 1.2
+  cur_kp: 0.0
+  cur_ki: 0.0
+  cur_int_max_a: 2.0
+  jam_omega: 1.2
+  jam_cur_a: 2.5
+  jam_detect_ms: 150.0
+  unjam_torque_nm: 0.35
+  unjam_reverse_ms: 80.0
+  unjam_pause_ms: 30.0
+  unjam_cooldown_ms: 250.0
