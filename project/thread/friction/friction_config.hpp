@@ -37,6 +37,7 @@ struct FrictionParams
 
     float feeder_diameter_m       = 0.069f;
     float feeder_default_speed    = 0.3f;
+    float feeder_feed_torque_nm   = 0.25f;
     float feeder_kt_nm_per_a      = 0.18f;
     float feeder_j_eq_kt          = 0.002983f;
     float feeder_fric_c_kt        = 0.080312f;
@@ -53,6 +54,14 @@ struct FrictionParams
     float feeder_unjam_reverse_ms = 150.0f;
     float feeder_unjam_pause_ms   = 30.0f;
     float feeder_unjam_cooldown_ms = 250.0f;
+    float feeder_slots              = 9.0f;
+    float feeder_single_interval_ms = 500.0f;
+    float feeder_pos_kp             = 18.0f;
+    float feeder_pos_ki             = 2.0f;
+    float feeder_pos_kd             = 0.8f;
+    float feeder_pos_int_max        = 2.0f;
+    float feeder_creep_omega        = 3.0f;
+    float feeder_shot_drop_pct      = 3.0f;
 };
 
 /**

@@ -41,7 +41,6 @@ static Subscriber<topic::vision::Command> vision_sub_ {topic::vision::sub_};
 static float                vision_feeder_omega_ = 15.0f;               // 视觉接管拨弹目标转速 (rad/s)
 static bool                 vision_feeding_      = false;
 static alg::pid::Pid        pid_[kMotorSlots] {};    					// 两路摩擦轮速度环 PI
-static alg::pid::Pid        feeder_pid_ {};          					// 拨弹盘外环速度 PI（输出电流/力矩基准 A）
 static alg::pid::Pid        feeder_cur_pid_ {};      					// 拨弹盘内环力矩/电流闭环 PI（A）
 
 enum class UnjamState : uint8_t
@@ -60,6 +59,7 @@ static float                unjam_cooldown_s_  = 0.0f;                  // 退�
 static std::mutex           var_mutex_;              					// 保护以下 shell 调试变量
 static int32_t              shell_friction_on_   = 0;      				// 摩擦轮总开关（0=关，1=按 YAML default_bullet_speed 开）
 static int32_t              shell_feeder_on_     = 0;      				// 拨弹盘手动开关（0=关，1=按 YAML default_speed 开）
+static int32_t              shell_feeder_mode_   = 0;      				// 拨弹模式（0=连发默认，1=单发 0.5s 间隔）
 static float                shell_target_        = 0.0f;   				// 摩擦轮目标轮速（shell 镜像，rad/s）
 static float                shell_bullet_speed_  = 0.0f;   				// 期望弹速（shell 镜像，m/s，按 wheel_radius_m 换算）
 static float                shell_feeder_target_ = 0.0f;   				// 拨弹盘目标转速（shell 镜像，rad/s）
@@ -70,6 +70,21 @@ static int16_t              shell_cur0_          = 0;      				// 摩擦轮槽 0
 static int16_t              shell_cur1_          = 0;      				// 摩擦轮槽 1 开环电流（shell 镜像，raw）
 static int16_t              shell_feeder_cur_    = 0;      				// 拨弹盘开环电流（shell 镜像，raw）
 
+enum class SingleState : uint8_t
+{
+    Feed = 0,
+    Wait,
+};
+
+static std::atomic<int32_t> feeder_mode_         {0};      				// 拨弹模式（0=连发，1=单发）
+static SingleState          single_state_        = SingleState::Feed;   // 单发状态机（步进1槽 -> 检测到出弹锁角等0.5s）
+static bool                 single_active_       = false;  				// 是否已进入单发激活态
+static float                single_wait_s_       = 0.0f;   				// 单发等待剩余时间 (s)
+static float                single_empty_s_      = 0.0f;   				// 空槽到位超时计时 (s)
+static float                feeder_angle_rad_    = 0.0f;   				// 拨弹盘累计角度 rad（1kHz 积分）
+static float                single_target_angle_ = 0.0f;   				// 单发角度环目标 rad
+static float                single_pos_i_        = 0.0f;   				// 单发位置环直接力矩积分 (A)
+static bool                 shot_drop_latched_   = false;  				// 摩擦轮掉速单发边沿锁存
 static std::atomic<float>   target_omega_        {0.0f};   				// 摩擦轮目标轮速 rad/s（0=停转零电流）
 static std::atomic<float>   feeder_target_       {0.0f};   				// 拨弹盘目标转速 rad/s（减速后输出轴）
 static std::atomic<float>   feeder_torque_       {0.0f};   				// 拨弹盘直接力矩目标 N·m（非 0 时跳过速度外环）
@@ -79,13 +94,19 @@ static std::atomic<int16_t> feeder_cur_ov_       {0};     		 		// 拨弹盘开�
 
 static void ResetFeederState()
 {
-    feeder_pid_.Reset();
     feeder_cur_pid_.Reset();
-    unjam_state_      = UnjamState::Idle;
-    unjam_manual_     = false;
-    unjam_timer_s_    = 0.0f;
-    jam_detect_s_     = 0.0f;
-    unjam_cooldown_s_ = 0.0f;
+    unjam_state_        = UnjamState::Idle;
+    unjam_manual_       = false;
+    unjam_timer_s_      = 0.0f;
+    jam_detect_s_       = 0.0f;
+    unjam_cooldown_s_   = 0.0f;
+    single_state_       = SingleState::Feed;
+    single_active_      = false;
+    single_wait_s_      = 0.0f;
+    single_empty_s_     = 0.0f;
+    single_target_angle_ = feeder_angle_rad_;
+    single_pos_i_        = 0.0f;
+    shot_drop_latched_   = false;
 }
 
 static int16_t CalcFeederTorqueCmd(float cur_ref_a, float actual_cur_a, float dt)
@@ -117,6 +138,7 @@ static init::Thread::TaskResult Task(void* context)
 
     Feedback feedback {};
     feedback_sub_.TakeLatest(feedback);
+    feeder_angle_rad_ += feedback.feeder.omega * dt;
 
     const float tgt_base = target_omega_.load(std::memory_order_relaxed);
     const bool  friction_ready = (tgt_base >= params_.feeder_ready_min)
@@ -200,10 +222,88 @@ static init::Thread::TaskResult Task(void* context)
     else
     {
         const float kt = std::max(params_.feeder_kt_nm_per_a, 1e-3f);
-        const float f_tgt = feeder_target_.load(std::memory_order_relaxed);
+        float       f_tgt = feeder_target_.load(std::memory_order_relaxed);
         const float tau_tgt = feeder_torque_.load(std::memory_order_relaxed);
         const bool  torque_direct = (std::fabs(tau_tgt) >= 0.005f);
-        const bool  forward_active = torque_direct ? (tau_tgt > 0.005f) : (f_tgt > 0.05f);
+        const bool  single_mode   = (!torque_direct && feeder_mode_.load(std::memory_order_relaxed) == 1 && std::fabs(f_tgt) >= 0.05f);
+        bool        single_holding = false;
+        float       single_cur_ref = 0.0f;
+
+        if (single_mode)
+        {
+            constexpr float kTwoPi  = 6.283185307179586f;
+            const float step_rad    = kTwoPi / std::max(params_.feeder_slots, 1.0f);
+            const float drop_thresh = std::max(10.0f, tgt_base * (params_.feeder_shot_drop_pct * 0.01f));
+            const bool  in_drop     = friction_ready
+                                   && (std::min(std::fabs(feedback.motor[0].omega), std::fabs(feedback.motor[1].omega)) < tgt_base - drop_thresh);
+            const bool  shot_edge   = in_drop && !shot_drop_latched_;
+            shot_drop_latched_      = in_drop;
+
+            if (!single_active_)
+            {
+                single_active_       = true;
+                single_state_        = SingleState::Feed;
+                single_target_angle_ = feeder_angle_rad_ + step_rad;
+                single_empty_s_      = 0.0f;
+                single_pos_i_        = 0.0f;
+            }
+
+            if (single_state_ == SingleState::Feed)
+            {
+                if (shot_edge && unjam_state_ == UnjamState::Idle)
+                {
+                    single_state_        = SingleState::Wait;
+                    single_wait_s_       = std::max(params_.feeder_single_interval_ms * 1e-3f, 0.05f);
+                    single_target_angle_ = feeder_angle_rad_;
+                    single_empty_s_      = 0.0f;
+                    single_pos_i_        = 0.0f;
+                }
+                else if (unjam_state_ == UnjamState::Idle && (single_target_angle_ - feeder_angle_rad_) <= 0.04f)
+                {
+                    single_empty_s_ += dt;
+                    if (single_empty_s_ >= 0.04f)
+                    {
+                        single_target_angle_ += std::max(params_.feeder_creep_omega, 0.5f) * dt;
+                    }
+                }
+                else
+                {
+                    single_empty_s_ = 0.0f;
+                }
+            }
+            else
+            {
+                single_holding = true;
+                single_wait_s_ -= dt;
+                if (single_wait_s_ <= 0.0f)
+                {
+                    single_state_        = SingleState::Feed;
+                    single_wait_s_       = 0.0f;
+                    single_target_angle_ = feeder_angle_rad_ + step_rad;
+                    single_empty_s_      = 0.0f;
+                    single_pos_i_        = 0.0f;
+                }
+            }
+
+            // 角度环直接输出力矩/电流（不经过速度环）：P - Kd*omega + I + 摩擦前馈
+            const float pos_err = single_target_angle_ - feeder_angle_rad_;
+            single_pos_i_ = std::clamp(single_pos_i_ + params_.feeder_pos_ki * pos_err * dt,
+                                       -params_.feeder_pos_int_max, params_.feeder_pos_int_max);
+            const float fric_ff = params_.feeder_fric_c_kt * std::tanh(pos_err / 0.03f);
+            single_cur_ref = std::clamp(params_.feeder_pos_kp * pos_err - params_.feeder_pos_kd * feedback.feeder.omega + single_pos_i_ + fric_ff,
+                                        -params_.feeder_cur_max_a, params_.feeder_cur_max_a);
+        }
+        else
+        {
+            single_active_      = false;
+            single_state_       = SingleState::Feed;
+            single_wait_s_      = 0.0f;
+            single_empty_s_     = 0.0f;
+            single_pos_i_       = 0.0f;
+            shot_drop_latched_  = false;
+        }
+
+        const bool  forward_active = !single_holding && (torque_direct ? (tau_tgt > 0.005f) : (f_tgt > 0.05f));
 
         if (feeder_unjam_req_.exchange(false, std::memory_order_relaxed))
         {
@@ -211,7 +311,6 @@ static init::Thread::TaskResult Task(void* context)
             unjam_manual_  = true;
             unjam_timer_s_ = params_.feeder_unjam_reverse_ms * 1e-3f;
             jam_detect_s_  = 0.0f;
-            feeder_pid_.Reset();
             DUST_LOG_INF("feeder: manual unjam triggered (%.0f ms)", static_cast<double>(params_.feeder_unjam_reverse_ms));
         }
 
@@ -222,7 +321,6 @@ static init::Thread::TaskResult Task(void* context)
 
         if (unjam_state_ == UnjamState::Reversing)
         {
-            feeder_pid_.Reset();
             const float rev_cur = -params_.feeder_unjam_torque_nm / kt;
             cmd.feeder_current = CalcFeederTorqueCmd(rev_cur, feedback.feeder.current, dt);
             unjam_timer_s_ -= dt;
@@ -245,14 +343,16 @@ static init::Thread::TaskResult Task(void* context)
         }
         else if (unjam_state_ == UnjamState::Pausing)
         {
-            feeder_pid_.Reset();
             feeder_cur_pid_.Reset();
             cmd.feeder_current = 0;
             unjam_timer_s_ -= dt;
             if (unjam_timer_s_ <= 0.0f)
             {
-                unjam_state_      = UnjamState::Idle;
-                unjam_cooldown_s_ = params_.feeder_unjam_cooldown_ms * 1e-3f;
+                unjam_state_         = UnjamState::Idle;
+                unjam_cooldown_s_    = params_.feeder_unjam_cooldown_ms * 1e-3f;
+                single_target_angle_ = feeder_angle_rad_ + (6.283185307179586f / std::max(params_.feeder_slots, 1.0f));
+                single_empty_s_      = 0.0f;
+                single_pos_i_        = 0.0f;
             }
         }
         else
@@ -270,7 +370,6 @@ static init::Thread::TaskResult Task(void* context)
                     unjam_manual_  = false;
                     unjam_timer_s_ = params_.feeder_unjam_reverse_ms * 1e-3f;
                     jam_detect_s_  = 0.0f;
-                    feeder_pid_.Reset();
                     feeder_cur_pid_.Reset();
                     DUST_LOG_WRN("feeder: jam detected (omega=%.2f cur=%.2f), reversing %.0f ms",
                                  static_cast<double>(feedback.feeder.omega),
@@ -289,20 +388,22 @@ static init::Thread::TaskResult Task(void* context)
 
             if (torque_direct)
             {
-                feeder_pid_.Reset();
                 cmd.feeder_current = CalcFeederTorqueCmd(tau_tgt / kt, feedback.feeder.current, dt);
+            }
+            else if (single_mode)
+            {
+                cmd.feeder_current = CalcFeederTorqueCmd(single_cur_ref, feedback.feeder.current, dt);
             }
             else if (std::fabs(f_tgt) < 0.05f)
             {
-                feeder_pid_.Reset();
                 feeder_cur_pid_.Reset();
                 cmd.feeder_current = 0;
             }
             else
             {
-                const float ff      = params_.feeder_fric_c_kt * std::tanh(f_tgt / 1.0f);
-                const float cur_ref = feeder_pid_.Calc(f_tgt, feedback.feeder.omega, dt) + ff;
-                cmd.feeder_current  = CalcFeederTorqueCmd(cur_ref, feedback.feeder.current, dt);
+                // 连发模式：纯力矩环直接供弹（不再经过速度环）
+                const float feed_cur = std::copysign(params_.feeder_feed_torque_nm / kt, f_tgt);
+                cmd.feeder_current   = CalcFeederTorqueCmd(feed_cur, feedback.feeder.current, dt);
             }
         }
     }
@@ -438,15 +539,6 @@ bool thread_init()
         DUST_LOG_INF("friction%u PI: kp=%.4f ki=%.4f", static_cast<unsigned>(i), static_cast<double>(cfg.kp), static_cast<double>(cfg.ki));
     }
 
-    alg::pid::Pid::Config f_cfg {};
-    f_cfg.kp      = 2.0f * params_.loop_zeta * params_.feeder_wn * params_.feeder_j_eq_kt;
-    f_cfg.ki      = params_.feeder_j_eq_kt * params_.feeder_wn * params_.feeder_wn;
-    f_cfg.kd      = 0.0f;
-    f_cfg.iOutMax = params_.feeder_int_max_a;
-    f_cfg.outMax  = params_.feeder_cur_max_a;
-    f_cfg.dt      = 0.001f;
-    feeder_pid_.Init(f_cfg);
-
     alg::pid::Pid::Config fc_cfg {};
     fc_cfg.kp      = params_.feeder_cur_kp;
     fc_cfg.ki      = params_.feeder_cur_ki;
@@ -463,9 +555,11 @@ bool thread_init()
         vision_feeder_omega_ = std::clamp(params_.feeder_default_speed / feeder_r, -30.0f, 30.0f);
     }
 
-    DUST_LOG_INF("feeder PI: kp=%.4f ki=%.4f | torque-loop cur_kp=%.3f cur_ki=%.2f",
-                 static_cast<double>(f_cfg.kp), static_cast<double>(f_cfg.ki),
-                 static_cast<double>(fc_cfg.kp), static_cast<double>(fc_cfg.ki));
+    DUST_LOG_INF("feeder: burst torque=%.2f Nm | single angle kp=%.2f ki=%.2f kd=%.2f",
+                 static_cast<double>(params_.feeder_feed_torque_nm),
+                 static_cast<double>(params_.feeder_pos_kp),
+                 static_cast<double>(params_.feeder_pos_ki),
+                 static_cast<double>(params_.feeder_pos_kd));
 
     return true;
 }
@@ -502,6 +596,14 @@ REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "friction_st
 
 REGISTER_SHELL_VAR_NOTIFY("friction_on",     shell_friction_on_,   var_mutex_, SetFrictionOn,   nullptr);
 REGISTER_SHELL_VAR_NOTIFY("feeder_on",       shell_feeder_on_,     var_mutex_, SetFeederOn,     nullptr);
+REGISTER_SHELL_VAR_NOTIFY("feeder_mode",     shell_feeder_mode_,   var_mutex_,
+                          +[](const debug::VarEntry&, double v, void*)
+                          {
+                              const int32_t m = (std::fabs(v) >= 0.5) ? 1 : 0;
+                              shell_feeder_mode_ = m;
+                              feeder_mode_.store(m, std::memory_order_relaxed);
+                          },
+                          nullptr);
 REGISTER_SHELL_VAR_NOTIFY("friction_target", shell_target_,        var_mutex_, SetTarget,       nullptr);
 REGISTER_SHELL_VAR_NOTIFY("bullet_speed",    shell_bullet_speed_,  var_mutex_, SetBulletSpeed,  nullptr);
 REGISTER_SHELL_VAR_NOTIFY("feeder_target",   shell_feeder_target_, var_mutex_, SetFeederTarget, nullptr);

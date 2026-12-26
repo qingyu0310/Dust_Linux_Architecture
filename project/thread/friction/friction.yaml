@@ -16,19 +16,28 @@ friction:
 feeder:
   diameter_m: 0.069
   default_speed: 0.3
+  feed_torque_nm: 0.25
   kt_nm_per_a: 0.18
   j_eq_kt: 0.002983
   fric_c_kt: 0.080312
   wn: 55.0
   cur_max_a: 8.0
-  int_max_a: 1.2
+  int_max_a: 1.5
   cur_kp: 0.0
   cur_ki: 0.0
   cur_int_max_a: 2.0
   jam_omega: 1.2
-  jam_cur_a: 2.5
+  jam_cur_a: 2.6
   jam_detect_ms: 150.0
   unjam_torque_nm: 0.35
   unjam_reverse_ms: 80.0
   unjam_pause_ms: 30.0
   unjam_cooldown_ms: 250.0
+  slots: 9
+  single_interval_ms: 500.0
+  pos_kp: 10.0
+  pos_ki: 4.0
+  pos_kd: 0.45
+  pos_int_max: 1.5
+  creep_omega: 1.5
+  shot_drop_pct: 3.0

@@ -46,6 +46,7 @@ void LoadConfigFromYaml(FrictionParams& params)
 
     yaml.Read("feeder", "diameter_m", params.feeder_diameter_m);
     yaml.Read("feeder", "default_speed", params.feeder_default_speed);
+    yaml.Read("feeder", "feed_torque_nm", params.feeder_feed_torque_nm);
     yaml.Read("feeder", "kt_nm_per_a", params.feeder_kt_nm_per_a);
     yaml.Read("feeder", "j_eq_kt", params.feeder_j_eq_kt);
     yaml.Read("feeder", "fric_c_kt", params.feeder_fric_c_kt);
@@ -62,6 +63,14 @@ void LoadConfigFromYaml(FrictionParams& params)
     yaml.Read("feeder", "unjam_reverse_ms", params.feeder_unjam_reverse_ms);
     yaml.Read("feeder", "unjam_pause_ms", params.feeder_unjam_pause_ms);
     yaml.Read("feeder", "unjam_cooldown_ms", params.feeder_unjam_cooldown_ms);
+    yaml.Read("feeder", "slots", params.feeder_slots);
+    yaml.Read("feeder", "single_interval_ms", params.feeder_single_interval_ms);
+    yaml.Read("feeder", "pos_kp", params.feeder_pos_kp);
+    yaml.Read("feeder", "pos_ki", params.feeder_pos_ki);
+    yaml.Read("feeder", "pos_kd", params.feeder_pos_kd);
+    yaml.Read("feeder", "pos_int_max", params.feeder_pos_int_max);
+    yaml.Read("feeder", "creep_omega", params.feeder_creep_omega);
+    yaml.Read("feeder", "shot_drop_pct", params.feeder_shot_drop_pct);
 
     DUST_LOG_INF("friction: loaded %s (wn=%.1f, feeder_wn=%.1f)",
                  kFrictionYamlPath,
