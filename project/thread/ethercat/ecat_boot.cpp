@@ -310,6 +310,7 @@ struct BootSession
     uint32_t cmd_seq          = 0;              // 递增命令号（!= 0）
     bool     ota_requested    = false;          // APP 已请求切回 Bootloader 烧录
     bool     trial_pending    = false;          // 本次刚烧录并跳转，等待 APP Confirmed
+    bool     force_attempted  = false;          // 本次进程是否已执行过 DUST_OTA=force 强刷（防重连/确认后死循环重刷）
     uint64_t active_ota_ts    = 0;              // 本次 StartUpdate 下发的时间戳（Unix 秒）
 
     // 单次 Bootloader 会话状态（Reset() 时清空）
@@ -384,55 +385,91 @@ static const char* BootStateName(BootState state)
 }
 
 /**
- * @brief Bootloader 阶段判断是否需要执行 OTA 烧录
+ * @brief 命令行 OTA 模式（由 DUST_OTA 环境变量唯一控制，默认 0=关闭）
+ */
+enum class OtaCliMode : uint8_t
+{
+    Off   = 0,   // dust run / dust host：绝不触发 OTA
+    Auto  = 1,   // dust auto：按「已确认 crc32 + (fw_version, git_hash)」指纹决定是否升级
+    Force = 2,   // dust fw：命令行显式强刷（仍受 failed.crc32 黑名单与单次尝试保护）
+};
+
+/**
+ * @brief 读取命令行指定的 OTA 模式（DUST_OTA=0/1/force）
+ */
+static OtaCliMode GetOtaCliMode()
+{
+    const char* env = std::getenv("DUST_OTA");
+    if (env == nullptr || env[0] == '\0' || std::strcmp(env, "0") == 0)
+    {
+        return OtaCliMode::Off;
+    }
+    if (std::strcmp(env, "force") == 0 || std::strcmp(env, "2") == 0)
+    {
+        return OtaCliMode::Force;
+    }
+    if (std::strcmp(env, "1") == 0)
+    {
+        return OtaCliMode::Auto;
+    }
+    return OtaCliMode::Off;
+}
+
+/**
+ * @brief Bootloader 阶段判断是否需要执行 OTA 烧录（完全服从命令行 DUST_OTA）
  */
 bool NeedOtaUpdate()
 {
+    const OtaCliMode mode = GetOtaCliMode();
+    if (mode == OtaCliMode::Off)
+    {
+        return false;
+    }
     if (!fw_.IsEligible(session_.failed_skip_warn))
     {
         return false;
+    }
+    if (mode == OtaCliMode::Force)
+    {
+        return !session_.force_attempted;
     }
     return session_.ota_requested || !fw_.has_flashed || fw_.crc32 != fw_.flashed_crc32;
 }
 
 /**
- * @brief APP 阶段结合固件来源、OTA 时间戳与版本号判断是否需要切回 Bootloader 烧录
+ * @brief APP 阶段判断是否需要切回 Bootloader 烧录
+ *
+ * 由命令行 DUST_OTA 唯一控制，不再用 src / dirty / release_ts 猜是否覆盖：
+ * - DUST_OTA=0（dust run / dust host）：永不刷写
+ * - DUST_OTA=force（dust fw）：直接强刷（仍受 failed.crc32 黑名单保护，且本次进程只试一次）
+ * - DUST_OTA=1（dust auto）：仅比对「实际烧录确认后的 crc32 + (fw_version, git_hash)」指纹
  */
 bool NeedOtaUpdateForApp(uint32_t mcu_fw_version, uint32_t mcu_git_hash, FlashSource flash_source, uint64_t mcu_ota_timestamp)
 {
+    (void)flash_source;
+    (void)mcu_ota_timestamp;
+
+    const OtaCliMode mode = GetOtaCliMode();
+    if (mode == OtaCliMode::Off)
+    {
+        return false;
+    }
+    if (session_.ota_state != OtaState::Idle)
+    {
+        return false;
+    }
     if (!fw_.IsEligible(session_.failed_skip_warn))
     {
         return false;
     }
-
-    // 调试器手动烧录且无更新 Release 时（含本地无 release_ts），保留调试环境、禁止自动覆盖
-    if (flash_source == FlashSource::Manual && (fw_.release_ts == 0 || fw_.release_ts <= mcu_ota_timestamp))
+    if (mode == OtaCliMode::Force)
     {
-        return false;
+        return !session_.force_attempted;
     }
 
-    // 未知来源（src=0，如新板调试器直烧）或 dirty 开发固件：禁止自动 OTA 覆盖调试环境
-    const bool is_dirty = ((mcu_fw_version >> 24) & 0xffu) != 0;
-    if (flash_source == FlashSource::Unknown || is_dirty)
-    {
-        DUST_LOG_WRN("ecat: auto-OTA skipped for debugger/dirty firmware (src=%u dirty=%u)",
-                     static_cast<unsigned>(flash_source), is_dirty ? 1u : 0u);
-        return false;
-    }
-
-    // 本地已有已确认烧录记录：CRC32 与下位机版本指纹均一致则跳过；新 Release 或更换旧板子则升级
-    if (fw_.has_flashed && fw_.crc32 == fw_.flashed_crc32)
-    {
-        if (fw_.has_flashed_id)
-        {
-            return mcu_fw_version != fw_.flashed_ver || mcu_git_hash != fw_.flashed_git;
-        }
-        return false;
-    }
-
-    // 无本地确认记录：若下位机已有更高或相等时间戳的 OTA 记录，仍需结合 Release 时间判断
-    if (flash_source == FlashSource::Ota && fw_.release_ts > 0 && mcu_ota_timestamp >= fw_.release_ts &&
-        fw_.has_release_ver && mcu_fw_version == fw_.release_ver)
+    // Auto 模式：已确认的 crc32 与下位机上报的 (fw_version, git_hash) 指纹一致则跳过
+    if (fw_.has_flashed && fw_.crc32 == fw_.flashed_crc32 && fw_.has_flashed_id &&
+        mcu_fw_version == fw_.flashed_ver && mcu_git_hash == fw_.flashed_git)
     {
         return false;
     }
@@ -461,8 +498,9 @@ bool IsTrialPending()
  */
 void ConfirmTrial(uint32_t mcu_fw_version, uint32_t mcu_git_hash)
 {
-    session_.trial_pending = false;
-    session_.ota_requested = false;
+    session_.trial_pending   = false;
+    session_.ota_requested   = false;
+    session_.force_attempted = true;
     if (fw_.valid)
     {
         const uint64_t ts = (session_.active_ota_ts > 0) ? session_.active_ota_ts : NowUnixSec();
@@ -536,12 +574,14 @@ static void HandleCommandAck(const BootPdoInputs& boot_in)
             }
             session_.ota_state     = OtaState::Failed;
             session_.ota_requested = false;
+            session_.force_attempted = true;
             return;
         }
         if (boot_in.last_error == BootError::NoBackupSlot)
         {
             session_.ota_state     = OtaState::Failed;
             session_.ota_requested = false;
+            session_.force_attempted = true;
             return;
         }
         if (session_.ota_state == OtaState::SendingChunks &&
@@ -556,6 +596,7 @@ static void HandleCommandAck(const BootPdoInputs& boot_in)
         {
             session_.ota_state     = OtaState::Failed;
             session_.ota_requested = false;
+            session_.force_attempted = true;
         }
         return;
     }
@@ -601,14 +642,16 @@ static void HandleCommandAck(const BootPdoInputs& boot_in)
         {
             session_.ota_state     = OtaState::Failed;
             session_.ota_requested = false;
+            session_.force_attempted = true;
         }
         return;
     }
     if (session_.ota_state == OtaState::Flashing && acked_cmd == BootCmd::FlashApp)
     {
-        session_.ota_state     = OtaState::Done;
-        session_.trial_pending = true;
-        session_.jump_pending  = true;
+        session_.ota_state       = OtaState::Done;
+        session_.trial_pending   = true;
+        session_.jump_pending    = true;
+        session_.force_attempted = true;
         DUST_LOG_OK("ecat: ota flashed, jumping to trial APP");
         session_.IssueCmd(BootCmd::JumpApp);
         return;
@@ -669,8 +712,9 @@ void HandleRx(const RawPdo& in)
         ((boot_in.boot_state == BootState::RolledBack || (boot_in.interrupted & 0x04u) != 0) &&
          (session_.trial_pending || (fw_.valid && boot_in.target_crc32 == fw_.crc32))))
     {
-        session_.trial_pending = false;
-        session_.ota_requested = false;
+        session_.trial_pending   = false;
+        session_.ota_requested   = false;
+        session_.force_attempted = true;
         if (fw_.valid)
         {
             fw_.MarkFailed(fw_.crc32);

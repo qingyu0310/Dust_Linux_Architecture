@@ -33,10 +33,11 @@ if [[ ! -x "${APP}" ]]; then
     exit 1
 fi
 
-# 提权后重新进入脚本加载 ROS 2，避免 sudo 清除动态库等运行环境。
+# 提权后重新进入脚本加载 ROS 2，避免 sudo 清除动态库等运行环境，并显式保留 DUST_OTA。
 if [[ "${EUID}" -ne 0 ]]; then
-    exec sudo bash "${BASH_SOURCE[0]}" "$@"
+    exec sudo DUST_OTA="${DUST_OTA:-0}" bash "${BASH_SOURCE[0]}" "$@"
 fi
 
 export DUST_FW_DIR="${ROOT}/firmware"
+export DUST_OTA="${DUST_OTA:-0}"
 exec "${APP}" "$@"

@@ -5,6 +5,8 @@
 #   ./cmd/build/auto_run.sh [选项] [-- 程序参数...]
 #
 # 选项：
+#   --host-only             仅检测并更新上位机（Git 拉取 + 编译），不更新下位机固件
+#   --fw-only               仅检测并更新下位机固件（Release 下载），不更新上位机代码
 #   --remote <name>         远端名（默认: origin）
 #   --branch <name>         分支名（默认: 当前分支，或 main）
 #   --probe-timeout <sec>   版本探针超时秒数（默认: 5，也可用环境变量 DUST_PROBE_TIMEOUT）
@@ -26,17 +28,21 @@ BRANCH="${DUST_BRANCH:-}"
 PROBE_TIMEOUT="${DUST_PROBE_TIMEOUT:-5}"
 PULL_TIMEOUT="${DUST_PULL_TIMEOUT:-30}"
 CLEAN_BUILD=0
+UPDATE_HOST=1
+UPDATE_FW=1
 APP_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --host-only)     UPDATE_HOST=1; UPDATE_FW=0; shift ;;
+        --fw-only)       UPDATE_HOST=0; UPDATE_FW=1; shift ;;
         --remote)        REMOTE="$2"; shift 2 ;;
         --branch)        BRANCH="$2"; shift 2 ;;
         --probe-timeout) PROBE_TIMEOUT="$2"; shift 2 ;;
         --pull-timeout)  PULL_TIMEOUT="$2"; shift 2 ;;
         --clean)         CLEAN_BUILD=1; shift ;;
         -h|--help)
-            sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         --)
             shift
@@ -133,13 +139,25 @@ print(f"{rel_id}\t{tag}\t{updated}\t{rel_ts}\t{url}")
 }
 
 run_app() {
-    sync_firmware
+    local ota_mode="0"
+    if [[ "${UPDATE_FW}" -eq 1 ]]; then
+        sync_firmware
+        if [[ "${UPDATE_HOST}" -eq 0 ]]; then
+            ota_mode="force"
+        else
+            ota_mode="1"
+        fi
+    fi
     if [[ ! -x "${APP}" ]]; then
         echo "[auto] 本地尚无可执行程序，先执行编译..."
         run_build
     fi
-    exec "${ROOT}/cmd/build/run.sh" "${APP_ARGS[@]}"
+    DUST_OTA="${ota_mode}" exec "${ROOT}/cmd/build/run.sh" "${APP_ARGS[@]}"
 }
+
+if [[ "${UPDATE_HOST}" -eq 0 ]]; then
+    run_app
+fi
 
 if ! git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "[auto] 警告: 当前目录不是 Git 仓库，跳过版本检测，直接运行本地版本" >&2

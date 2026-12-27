@@ -4,10 +4,10 @@
 
 | 脚本 | 作用 |
 | --- | --- |
-| `dust` | 子命令分发：`dust build` / `dust run` / `dust auto` / `dust help` |
+| `dust` | 子命令分发：`dust build` / `dust run` / `dust host` / `dust fw` / `dust auto` / `dust help` |
 | `build.sh` | 执行 Kconfig 求值并构建到 `<repo>/project/build/project/dust_app` |
-| `run.sh` | 运行 `project/build/project/dust_app`（非 root 自动 `sudo` 提权开 EtherCAT 原始套接字） |
-| `auto_run.sh` | 检测远端版本，有更新则拉取编译后运行，否则直接运行 |
+| `run.sh` | 仅运行 `project/build/project/dust_app`（默认 `DUST_OTA=0` 不触发 OTA；非 root 自动 `sudo` 提权） |
+| `auto_run.sh` | 通过 `DUST_OTA` 显式控制下位机 OTA：`host`→`0`、`auto`→`1`（按指纹）、`fw`→`force`（强刷） |
 
 ## 用法
 
@@ -18,7 +18,10 @@
 
 # 或通过统一入口
 ./cmd/build/dust build
-./cmd/build/dust run
+./cmd/build/dust run            # 仅运行，不更新
+./cmd/build/dust host           # 仅更新上位机并运行
+./cmd/build/dust fw             # 仅更新下位机固件并运行
+./cmd/build/dust auto           # 上下位机都更新并运行
 ```
 
 `build.sh` 参数：
@@ -36,10 +39,12 @@
 | 无 | 直接运行（加载 ROS 2 环境并设 `DUST_FW_DIR=<repo>/firmware`） |
 | `--build` | 先增量构建再运行 |
 
-`auto_run.sh`（`dust auto`）常用参数：
+`auto_run.sh`（`dust host` / `dust fw` / `dust auto`）常用参数：
 
 | 参数 | 作用 |
 | --- | --- |
+| `--host-only` | 仅更新上位机（Git 拉取 + 编译），对应 `dust host` |
+| `--fw-only` | 仅更新下位机固件（Release 下载），对应 `dust fw` |
 | `--probe-timeout <sec>` | 远端版本探针超时（默认 `5`s，环境变量 `DUST_PROBE_TIMEOUT`） |
 | `--pull-timeout <sec>` | 拉取更新超时（默认 `30`s，环境变量 `DUST_PULL_TIMEOUT`） |
 | `--clean` | 触发更新编译时执行全量重建 |
