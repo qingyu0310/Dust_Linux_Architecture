@@ -81,6 +81,18 @@ config TRD_GIMBAL
 
 # ============================================================================
 
+# =================              TRD_FRICTION             ====================
+
+config TRD_FRICTION
+    bool "Friction and feeder control thread"
+    default y
+    depends on TRD_ETHERCAT
+    select DUST_MOD_DEV_FRICTION
+    help
+      发射机构控制线程：摩擦轮速度环 + 拨弹盘（连发力矩环 / 单发相对角度步进 / 推弹保护）。
+
+# ============================================================================
+
 # =================               TRD_TEST               ====================
 
 config TRD_TEST

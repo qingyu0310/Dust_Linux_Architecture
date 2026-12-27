@@ -22,3 +22,11 @@ config DUST_MOD_DEV_GIMBAL
     help
       Gimbal axes (PitchUp / PitchDown / Yaw) + manager with its own thread
       and subscriptions (modules/gimbal/gimbal.{hpp,cpp}).
+
+config DUST_MOD_DEV_FRICTION
+    bool "Friction and feeder module"
+    default n
+    select DUST_CTL_PID
+    help
+      Friction wheel velocity loop + feeder (burst torque loop, single-shot
+      relative angle step, jam protection) (modules/friction/*.{hpp,cpp}).

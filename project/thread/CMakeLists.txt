@@ -43,7 +43,9 @@ endif()
 target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vision/trd_vision.cpp)
 target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vision)
 
-target_sources(dust_app PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/friction/trd_friction.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/friction/friction_config.cpp)
-target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/friction)
+if(CONFIG_TRD_FRICTION)
+    target_sources(dust_app PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/friction/trd_friction.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/friction/friction_config.cpp)
+    target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/friction)
+endif()

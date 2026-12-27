@@ -18,14 +18,8 @@ feeder:
   default_speed: 0.3
   feed_torque_nm: 0.25
   kt_nm_per_a: 0.18
-  j_eq_kt: 0.002983
   fric_c_kt: 0.080312
-  wn: 55.0
   cur_max_a: 8.0
-  int_max_a: 1.5
-  cur_kp: 0.0
-  cur_ki: 0.0
-  cur_int_max_a: 2.0
   jam_omega: 1.2
   jam_cur_a: 2.6
   jam_detect_ms: 150.0

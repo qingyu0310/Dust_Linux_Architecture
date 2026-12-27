@@ -23,6 +23,12 @@ if(CONFIG_DUST_MOD_DEV_GIMBAL)
         gimbal/tasks/down_pitch_calib.cpp)
 endif()
 
+if(CONFIG_DUST_MOD_DEV_FRICTION)
+    list(APPEND MODULE_SOURCES
+        friction/feeder.cpp
+        friction/friction.cpp)
+endif()
+
 if(MODULE_SOURCES)
     add_library(framework_modules STATIC ${MODULE_SOURCES})
     target_include_directories(framework_modules PUBLIC ${PROJECT_SOURCE_DIR})
