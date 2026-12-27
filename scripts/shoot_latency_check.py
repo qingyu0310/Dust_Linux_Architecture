@@ -56,6 +56,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="发弹延迟只读监测（不操控任何电机，持续至 Ctrl-C）")
     ap.add_argument("--tgt-omega", type=float, default=500.0, help="摩擦轮参考角速度 (rad/s)，默认 500.0 (15m/s)")
     ap.add_argument("--drop-pct", type=float, default=3.0, help="出弹掉速判定阈值 (%%)，默认 3.0%%")
+    ap.add_argument("--jam-cur", type=float, default=1.39, help="堵转电流判定阈值 (A)，默认 1.39 (0.5*0.50/0.18)")
     ap.add_argument("--idle-ms", type=int, default=300, help="拨弹盘连续静止多少 ms 结束一轮统计，默认 300")
     ap.add_argument("-p", "--sock", default="/tmp/dust.sock", help="IPC 套接字路径")
     ap.add_argument("-l", "--log", default="/tmp/dust.log", help="日志文件路径")
@@ -124,6 +125,7 @@ def main() -> int:
             "dur_ms": dur_ms,
             "first_lat_ms": first_lat,
             "shots": len(burst_shots),
+            "intervals": intervals,
             "avg_int_ms": avg_int,
             "avg_drop_pct": avg_drop,
             "avg_rec_ms": avg_rec,
@@ -214,11 +216,12 @@ def main() -> int:
                         ok_cnt = 0
 
                 # 堵转 / 退弹检测
-                if abs(wf) < 1.2 and abs(cf) >= 2.5:
+                jam_clear_cur = 0.7 * args.jam_cur
+                if abs(wf) < 1.2 and abs(cf) >= args.jam_cur:
                     if not in_jam:
                         in_jam = True
                         burst_jams += 1
-                elif abs(wf) >= 2.0 or abs(cf) < 1.5:
+                elif abs(wf) >= 2.0 or abs(cf) < jam_clear_cur:
                     in_jam = False
 
                 if wf <= -0.5:
@@ -253,6 +256,38 @@ def main() -> int:
                 f"#{r['idx']:<4} {r['tag']:<8} {f_str:>10} {r['shots']:>6d} {i_str:>10} "
                 f"{r['avg_drop_pct']:>6.1f}% {r['avg_rec_ms']:>7.1f}ms {ju:>9} {r['max_cf']:>7.2f}A"
             )
+
+        valid_lat = sorted(r["first_lat_ms"] for r in rounds if r["first_lat_ms"] is not None)
+        empty_cnt = sum(1 for r in rounds if r["first_lat_ms"] is None)
+        all_ints = [dt for r in rounds for dt in r["intervals"]]
+        fast_ints = sorted(dt for dt in all_ints if dt < 200.0)
+        gap_ints = sorted(dt for dt in all_ints if dt >= 200.0)
+        total_shots = sum(r["shots"] for r in rounds)
+        print("-" * 96)
+        if valid_lat:
+            mid = len(valid_lat) // 2
+            med = valid_lat[mid] if len(valid_lat) % 2 == 1 else 0.5 * (valid_lat[mid - 1] + valid_lat[mid])
+            avg_lat = sum(valid_lat) / len(valid_lat)
+            int_str = f"{sum(all_ints) / len(all_ints):.1f} ms" if all_ints else "-"
+            print(
+                f"有效轮次: {len(valid_lat)} (空弹/无出弹 {empty_cnt} 轮已排除) | 总出弹: {total_shots} 发 | "
+                f"首发出弹延迟: 均值={avg_lat:.1f} ms 中位={med:.1f} ms 范围=[{valid_lat[0]:.0f}, {valid_lat[-1]:.0f}] ms | "
+                f"总平均间隔: {int_str}"
+            )
+            if fast_ints:
+                f_mid = len(fast_ints) // 2
+                f_med = fast_ints[f_mid] if len(fast_ints) % 2 == 1 else 0.5 * (fast_ints[f_mid - 1] + fast_ints[f_mid])
+                print(
+                    f"正常连发间隔 (<200ms): {len(fast_ints)} 次 | 均值={sum(fast_ints) / len(fast_ints):.1f} ms "
+                    f"中位={f_med:.1f} ms 最小={fast_ints[0]:.0f} ms"
+                )
+            if gap_ints:
+                print(
+                    f"卡弹/空槽间隔 (>=200ms): {len(gap_ints)} 次 | 均值={sum(gap_ints) / len(gap_ints):.1f} ms "
+                    f"最大={gap_ints[-1]:.0f} ms"
+                )
+        else:
+            print(f"有效轮次: 0 (空弹/无出弹 {empty_cnt} 轮已排除) | 未检测到有效出弹。")
     else:
         print("  未捕获到拨弹盘动作。")
     print("=" * 96)
