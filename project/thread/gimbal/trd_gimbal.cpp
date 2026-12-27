@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include "Init_entry.hpp"
 #include "gimbal_config.hpp"
@@ -60,6 +61,7 @@ static float    sm_ff_acc_            = 1.00f;                  // 小 yaw 视�
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
 static uint8_t  shell_cmd_  = 0;                                // 0=正常 1=失能 2=抬升 3=下降 4=大yaw设零 5=上pitch设零 252~255=标定/辨识
+static std::atomic<bool> shell_cmd_active_ {false};             // 避免 1 kHz 周期无锁读 shell_cmd_ 或频繁加锁
 
 static std::mutex var_mutex_;
 static bool       have_last_tick_ = false;                  	// 是否已有上一拍
@@ -172,12 +174,13 @@ static init::Thread::TaskResult Task(void* context)
     GimbalManager::Output out {};
     gimbal_.Tick(feedback_cache_, attitude_cache_, dt, out);
 
-    if (shell_cmd_ != 0 && gimbal_.ShellCmd() == 0)
+    if (shell_cmd_active_.load(std::memory_order_acquire) && gimbal_.ShellCmd() == 0)
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
-        if (shell_cmd_ != 0 && gimbal_.ShellCmd() == 0)
+        if (gimbal_.ShellCmd() == 0)
         {
             shell_cmd_ = 0;
+            shell_cmd_active_.store(false, std::memory_order_release);
         }
     }
 
@@ -221,7 +224,7 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
         gimbal_.EnableSlot(slot,
             [&] { PublishSlot(slot, topic::gimbal::Cmd::Enable); },
             [&] { PublishSlot(slot, topic::gimbal::Cmd::Normal); },
-             [&]
+            [&]
             {
                 topic::gimbal::Feedback feedback {};
                 feedback_sub_.TakeLatest(feedback);
@@ -238,7 +241,9 @@ static RecoveryAction OnRetry(const std::exception& error, init::Thread& thread,
  */
 static void SetShellCmd(const debug::VarEntry&, double value, void*)
 {
-    gimbal_.SetShellCmd(static_cast<uint8_t>(value));
+    const uint8_t cmd = static_cast<uint8_t>(value);
+    gimbal_.SetShellCmd(cmd);
+    shell_cmd_active_.store(cmd != 0, std::memory_order_release);
 }
 
 /**
@@ -297,9 +302,26 @@ static void SetDitherDown(const debug::VarEntry&, double value, void*)
     gimbal_.SetDitherDown(static_cast<float>(value));
 }
 
-static void SetUpFf(const debug::VarEntry&, double, void*)
+static void SetUpFf(const debug::VarEntry& entry, double value, void*)
 {
-    gimbal_.SetUpFeedforward(up_ff_vel_, up_ff_acc_);
+    float vel = 0.0f;
+    float acc = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(var_mutex_);
+        vel = up_ff_vel_;
+        acc = up_ff_acc_;
+    }
+
+    // var.cpp 先调回调再写变量，按变量名用形参 value 覆盖本次修改项
+    if (std::strcmp(entry.name, "gimbal_up_ff_vel") == 0)
+    {
+        vel = static_cast<float>(value);
+    }
+    else
+    {
+        acc = static_cast<float>(value);
+    }
+    gimbal_.SetUpFeedforward(vel, acc);
 }
 
 static void SetUpLeadMs(const debug::VarEntry&, double value, void*)
@@ -307,9 +329,25 @@ static void SetUpLeadMs(const debug::VarEntry&, double value, void*)
     gimbal_.SetUpLeadMs(static_cast<float>(value));
 }
 
-static void SetSmFf(const debug::VarEntry&, double, void*)
+static void SetSmFf(const debug::VarEntry& entry, double value, void*)
 {
-    gimbal_.SetSmallYawFeedforward(sm_ff_vel_, sm_ff_acc_);
+    float vel = 0.0f;
+    float acc = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(var_mutex_);
+        vel = sm_ff_vel_;
+        acc = sm_ff_acc_;
+    }
+
+    if (std::strcmp(entry.name, "gimbal_sm_ff_vel") == 0)
+    {
+        vel = static_cast<float>(value);
+    }
+    else
+    {
+        acc = static_cast<float>(value);
+    }
+    gimbal_.SetSmallYawFeedforward(vel, acc);
 }
 
 /**

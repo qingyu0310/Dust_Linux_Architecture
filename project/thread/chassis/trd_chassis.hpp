@@ -17,7 +17,7 @@ namespace thread::chassis
 {
 
 constexpr uint8_t kMotorCount  = 4;         // 全向轮数量
-constexpr float   kWheelRadius = 0.285f;    // 轮半径 m（570 mm 直径）
+constexpr float   kWheelRadius = 0.077f;    // 轮半径 m（154 mm 直径，与 chassis.yaml 一致）
 
 inline float chassis_v          = 2.0f;   // 目标 v 比例（遥控归一化 [-1,1] 乘以该值）
 inline float chassis_w          = 5.0f;   // 小陀螺目标旋转速度 rad/s

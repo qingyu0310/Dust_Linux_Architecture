@@ -37,10 +37,12 @@ static std::atomic<bool> debug_mode_active_ {false};    // 供 1 kHz BuildTx 无
 
 /**
  * @brief shell 修改 debug_mode 时的回调：同步原子标志并打印单次状态切换日志
+ *
+ * var.cpp 先调回调再写变量，必须使用形参 value，不能读尚未更新的 debug_mode_。
  */
-static void OnDebugModeChanged(const debug::VarEntry&, double, void*)
+static void OnDebugModeChanged(const debug::VarEntry&, double value, void*)
 {
-    const bool enable = (debug_mode_ != 0);
+    const bool enable = (value != 0.0);
     debug_mode_active_.store(enable, std::memory_order_release);
     if (enable)
     {

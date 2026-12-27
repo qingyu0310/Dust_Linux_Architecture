@@ -9,6 +9,7 @@
  */
 
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include "Init_entry.hpp"
 #include "drivers/communication/shm/shm_mailbox.hpp"
@@ -51,11 +52,11 @@ static uint32_t   last_rx_seq_  = 0;                                        // �
 static topic::imu::Attitude attitude_cache_ {};                             // 最新姿态缓存
 
 /**
- * @brief 将当前 var 状态发布到 topic::vision::sub_（供视觉共享内存与 shell 共用）
+ * @brief shell 修改视觉控制 var 时的通知回调：用形参 value 覆盖本次修改项后再发布
  *
- * @param from_shell true=由 shell 改参触发，自动递增序号
+ * var.cpp 先调回调再写变量，不能直接依赖 rx_*_ 镜像已更新。
  */
-static void PublishCurrentVar(bool from_shell)
+static void OnShellVisionVar(const debug::VarEntry& entry, double value, void*)
 {
     topic::vision::Command cmd {};
     uint8_t en = 0;
@@ -63,13 +64,10 @@ static void PublishCurrentVar(bool from_shell)
     {
         std::lock_guard<std::mutex> lock(var_mutex_);
         en = vision_enable_;
-        if (from_shell)
+        ++rx_seq_;
+        if (rx_seq_ == 0)
         {
-            ++rx_seq_;
-            if (rx_seq_ == 0)
-            {
-                rx_seq_ = 1;
-            }
+            rx_seq_ = 1;
         }
         cmd.seq       = rx_seq_;
         cmd.mode      = rx_mode_;
@@ -79,18 +77,31 @@ static void PublishCurrentVar(bool from_shell)
         cmd.pitch_vel = rx_pitch_vel_;
     }
 
+    if (std::strcmp(entry.name, "vision_mode") == 0)
+    {
+        cmd.mode = static_cast<uint8_t>(value);
+    }
+    else if (std::strcmp(entry.name, "vision_yaw") == 0)
+    {
+        cmd.yaw = static_cast<float>(value);
+    }
+    else if (std::strcmp(entry.name, "vision_yaw_vel") == 0)
+    {
+        cmd.yaw_vel = static_cast<float>(value);
+    }
+    else if (std::strcmp(entry.name, "vision_pitch") == 0)
+    {
+        cmd.pitch = static_cast<float>(value);
+    }
+    else if (std::strcmp(entry.name, "vision_pitch_vel") == 0)
+    {
+        cmd.pitch_vel = static_cast<float>(value);
+    }
+
     if (en != 0)
     {
         topic::vision::sub_.Publish(cmd);
     }
-}
-
-/**
- * @brief shell 修改视觉控制 var 时的通知回调
- */
-static void OnShellVisionVar(const debug::VarEntry&, double, void*)
-{
-    PublishCurrentVar(true);
 }
 
 /**
