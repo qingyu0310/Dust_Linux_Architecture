@@ -265,11 +265,8 @@ static init::Thread::TaskResult Task(void* context)
     command.Fill(current);
     sub_.Publish(command);
 
-    const float wheel_spin_avg = 0.25f * (feedback.motor[0].omega + feedback.motor[1].omega
-                                        + feedback.motor[2].omega + feedback.motor[3].omega);
-    const float chassis_omega_meas = (params_.chassis_radius > 1e-4f)
-                                         ? (wheel_spin_avg * (params_.wheel_radius / params_.chassis_radius))
-                                         : 0.0f;
+    const float wheel_spin_avg     = 0.25f * (feedback.motor[0].omega + feedback.motor[1].omega + feedback.motor[2].omega + feedback.motor[3].omega);
+    const float chassis_omega_meas = (params_.chassis_radius > 1e-4f) ? (wheel_spin_avg * (params_.wheel_radius / params_.chassis_radius)) : 0.0f;
     g_chassis_omega_rad_s.store(chassis_omega_meas, std::memory_order_relaxed);
 
     DUST_LOG_DBG("chassis",
