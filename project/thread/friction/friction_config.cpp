@@ -47,33 +47,44 @@ void LoadConfigFromYaml(modules::friction::FrictionConfig& cfg)
     yaml.Read("friction", "feeder_ready_min", w.feeder_ready_min);
 
     auto& f = cfg.feeder;
-    yaml.Read("feeder", "diameter_m", f.diameter_m);
-    yaml.Read("feeder", "default_speed", f.default_speed);
-    yaml.Read("feeder", "feed_torque_nm", f.feed_torque_nm);
-    yaml.Read("feeder", "kt_nm_per_a", f.kt_nm_per_a);
-    yaml.Read("feeder", "fric_c_kt", f.fric_c_kt);
-    yaml.Read("feeder", "cur_max_a", f.cur_max_a);
-    yaml.Read("feeder", "jam_omega", f.jam_omega);
-    yaml.Read("feeder", "jam_cur_a", f.jam_cur_a);
-    yaml.Read("feeder", "jam_detect_ms", f.jam_detect_ms);
-    yaml.Read("feeder", "unjam_torque_nm", f.unjam_torque_nm);
-    yaml.Read("feeder", "unjam_reverse_ms", f.unjam_reverse_ms);
-    yaml.Read("feeder", "unjam_pause_ms", f.unjam_pause_ms);
-    yaml.Read("feeder", "unjam_cooldown_ms", f.unjam_cooldown_ms);
-    yaml.Read("feeder", "slots", f.slots);
-    yaml.Read("feeder", "single_interval_ms", f.single_interval_ms);
-    yaml.Read("feeder", "pos_kp", f.pos_kp);
-    yaml.Read("feeder", "pos_ki", f.pos_ki);
-    yaml.Read("feeder", "pos_kd", f.pos_kd);
-    yaml.Read("feeder", "pos_int_max", f.pos_int_max);
-    yaml.Read("feeder", "creep_omega", f.creep_omega);
-    yaml.Read("feeder", "shot_drop_pct", f.shot_drop_pct);
+    yaml.Read("feeder", "diameter_m", f.mech.diameter_m);
+    yaml.Read("feeder", "slots", f.mech.slots);
+    yaml.Read("feeder", "default_speed", f.mech.default_speed);
+    yaml.Read("feeder", "kt_nm_per_a", f.mech.kt_nm_per_a);
+    yaml.Read("feeder", "fric_c_kt", f.mech.fric_c_kt);
+    yaml.Read("feeder", "cur_max_a", f.mech.cur_max_a);
+
+    yaml.Read("feeder", "feed_torque_nm", f.burst.feed_torque_nm);
+    yaml.Read("feeder", "torque_kp", f.burst.torque_kp);
+    yaml.Read("feeder", "torque_ki", f.burst.torque_ki);
+    yaml.Read("feeder", "torque_int_max_a", f.burst.torque_int_max_a);
+    yaml.Read("feeder", "burst_speed_kd", f.burst.speed_kd);
+
+    yaml.Read("feeder", "single_interval_ms", f.single.interval_ms);
+    yaml.Read("feeder", "pos_kp", f.single.pos_kp);
+    yaml.Read("feeder", "pos_ki", f.single.pos_ki);
+    yaml.Read("feeder", "pos_kd", f.single.pos_kd);
+    yaml.Read("feeder", "pos_int_max", f.single.pos_int_max);
+    yaml.Read("feeder", "creep_omega", f.single.creep_omega);
+    yaml.Read("feeder", "shot_drop_pct", f.single.shot_drop_pct);
+
+    yaml.Read("feeder", "jam_omega", f.unjam.jam_omega);
+    yaml.Read("feeder", "jam_cur_a", f.unjam.jam_cur_a);
+    yaml.Read("feeder", "jam_detect_ms", f.unjam.detect_ms);
+    yaml.Read("feeder", "unjam_torque_nm", f.unjam.torque_nm);
+    yaml.Read("feeder", "unjam_reverse_omega", f.unjam.reverse_omega);
+    yaml.Read("feeder", "unjam_reverse_ms", f.unjam.reverse_ms);
+    yaml.Read("feeder", "unjam_reverse_step_ms", f.unjam.reverse_step_ms);
+    yaml.Read("feeder", "unjam_reverse_max_ms", f.unjam.reverse_max_ms);
+    yaml.Read("feeder", "unjam_clear_ms", f.unjam.clear_ms);
+    yaml.Read("feeder", "unjam_pause_ms", f.unjam.pause_ms);
+    yaml.Read("feeder", "unjam_cooldown_ms", f.unjam.cooldown_ms);
 
     DUST_LOG_INF("friction: loaded %s (wn=%.1f, burst_tau=%.2f Nm, slots=%.0f)",
                  kFrictionYamlPath,
                  static_cast<double>(w.loop_wn),
-                 static_cast<double>(f.feed_torque_nm),
-                 static_cast<double>(f.slots));
+                 static_cast<double>(f.burst.feed_torque_nm),
+                 static_cast<double>(f.mech.slots));
 }
 
 } // namespace thread::friction

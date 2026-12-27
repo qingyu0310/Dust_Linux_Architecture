@@ -406,8 +406,8 @@ void thread_join()
     thread_.Join();
 }
 
-REGISTER_INIT(thread_init, LateInit, Mid, "gimbal_init");
-REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "gimbal_start");
+REGISTER_INIT(thread_init, Late, Mid, "gimbal_init");
+REGISTER_THREAD(thread_start, Late, thread_stop, thread_join, Late, "gimbal_start");
 
 REGISTER_SHELL_VAR_NOTIFY("gimbal_cmd_",             shell_cmd_,            var_mutex_, SetShellCmd,       nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_target_big_yaw",   target_big_yaw_deg_,   var_mutex_, SetTargetBigYaw,   nullptr);

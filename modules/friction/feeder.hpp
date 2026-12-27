@@ -45,31 +45,54 @@ enum class SingleState : uint8_t
 };
 
 /**
- * @brief 拨弹盘配置参数（默认取实机 friction.yaml 值）
+ * @brief 拨弹盘配置参数（按职责分组，默认取实机 friction.yaml 值）
  */
 struct FeederConfig
 {
-    float diameter_m         = 0.069f;     // 拨弹盘节圆直径 m
-    float default_speed      = 0.3f;       // 默认供弹线速度 m/s
-    float feed_torque_nm     = 0.25f;      // 连发供弹力矩 N·m
-    float kt_nm_per_a        = 0.18f;      // 输出轴力矩常数 N·m/A
-    float fric_c_kt          = 0.080312f;  // 单发库仑摩擦前馈 A
-    float cur_max_a          = 8.0f;       // 输出电流限幅 A
-    float jam_omega          = 1.2f;       // 卡弹角速度阈值 rad/s
-    float jam_cur_a          = 2.6f;       // 卡弹电流阈值 A
-    float jam_detect_ms      = 150.0f;     // 卡弹持续判定时间 ms
-    float unjam_torque_nm    = 0.35f;      // 退弹反转力矩 N·m
-    float unjam_reverse_ms   = 80.0f;      // 退弹反转时长 ms
-    float unjam_pause_ms     = 30.0f;      // 自动退弹停顿时长 ms
-    float unjam_cooldown_ms  = 250.0f;     // 退弹后卡弹检测冷却 ms
-    float slots              = 9.0f;       // 弹槽数量
-    float single_interval_ms = 500.0f;     // 出弹后等待间隔 ms
-    float pos_kp             = 10.0f;      // 单发角度环 P (A/rad)
-    float pos_ki             = 4.0f;       // 单发角度环 I (A/(rad·s))
-    float pos_kd             = 0.45f;      // 单发角速度阻尼 D (A/(rad/s))
-    float pos_int_max        = 1.5f;       // 单发积分限幅 A
-    float creep_omega        = 1.5f;       // 未出弹时缓慢增加角度的速度 rad/s
-    float shot_drop_pct      = 3.0f;       // 摩擦轮掉速出弹判定百分比 %
+    struct Mech
+    {
+        float diameter_m    = 0.069f;     // 拨弹盘节圆直径 m
+        float slots         = 9.0f;       // 弹槽数量
+        float default_speed = 0.3f;       // 默认供弹线速度 m/s
+        float kt_nm_per_a   = 0.18f;      // 输出轴力矩常数 N·m/A
+        float fric_c_kt     = 0.080312f;  // 单发库仑摩擦前馈 A
+        float cur_max_a     = 8.0f;       // 输出电流限幅 A
+    } mech {};
+
+    struct Burst
+    {
+        float feed_torque_nm   = 0.50f;   // 连发供弹力矩 N·m
+        float torque_kp        = 0.5f;    // 连发力矩环 P (A/(N·m))
+        float torque_ki        = 8.0f;    // 连发力矩环 I (A/(N·m·s))
+        float torque_int_max_a = 1.0f;    // 连发力矩环积分限幅 A
+        float speed_kd         = 0.25f;   // 连发空转超速力矩削减系数 N·m/(rad/s)
+    } burst {};
+
+    struct Single
+    {
+        float interval_ms   = 500.0f;     // 出弹后等待间隔 ms
+        float pos_kp        = 10.0f;      // 单发角度环 P (A/rad)
+        float pos_ki        = 4.0f;       // 单发角度环 I (A/(rad·s))
+        float pos_kd        = 0.45f;      // 单发角速度阻尼 D (A/(rad/s))
+        float pos_int_max   = 1.5f;       // 单发积分限幅 A
+        float creep_omega   = 1.5f;       // 未出弹时缓慢增加角度的速度 rad/s
+        float shot_drop_pct = 3.0f;       // 摩擦轮掉速出弹判定百分比 %
+    } single {};
+
+    struct Unjam
+    {
+        float jam_omega       = 1.2f;     // 卡弹角速度阈值 rad/s
+        float jam_cur_a       = 2.6f;     // 卡弹电流阈值 A（连发/直接力矩按目标力矩自适应取较小值）
+        float detect_ms       = 150.0f;   // 卡弹持续判定时间 ms
+        float torque_nm       = 0.55f;    // 退弹反转力矩 N·m
+        float reverse_omega   = 2.0f;     // 退弹反转限速 rad/s（脱卡后慢退，留出落弹时间）
+        float reverse_ms      = 80.0f;    // 首次退弹反转时长 ms
+        float reverse_step_ms = 60.0f;    // 连续卡弹每次递增的反转时长 ms
+        float reverse_max_ms  = 320.0f;   // 退弹反转时长上限 ms
+        float clear_ms        = 500.0f;   // 正常运转每满该时长退弹档位衰减 1 级（最低保留 reverse_ms）ms
+        float pause_ms        = 100.0f;   // 自动退弹停顿时长 ms
+        float cooldown_ms     = 250.0f;   // 退弹后卡弹检测冷却 ms
+    } unjam {};
 };
 
 /**
@@ -93,9 +116,12 @@ struct FeederInput
 struct FeederDebug
 {
     UnjamState  unjam_state    = UnjamState::Idle;    // 当前退弹状态
+    uint8_t     jam_streak     = 0;                   // 连续卡弹次数
     SingleState single_state   = SingleState::Feed;   // 当前单发阶段
     bool        creeping       = false;               // 是否处于空槽慢爬阶段
     float       single_rem_rad = 0.0f;                // 当前单发剩余角 rad
+    float       torque_ref_nm  = 0.0f;                // 目标力矩 N·m（连发含空转限速削减）
+    float       torque_fb_nm   = 0.0f;                // 反馈力矩 N·m（current * kt）
     float       cur_ref_a      = 0.0f;                // 限幅前目标电流 A
 };
 
@@ -135,6 +161,8 @@ private:
     void    ResetSingle();
     void    StartSingleStep(float step_rad);
     void    StartUnjam(bool manual);
+    float   CalcReverseMs(bool manual) const;
+    float   StepBurstTorque(const FeederInput& in, float kt);
     float   StepSingleShot(const FeederInput& in, float step_rad, bool shot_edge);
     int16_t ClampToRaw(float cur_a) const;
 
@@ -145,6 +173,9 @@ private:
     bool         unjam_manual_      = false;               // 本次退弹是否手动触发
     float        unjam_timer_s_     = 0.0f;                // 退弹/停顿剩余时间 s
     float        jam_detect_s_      = 0.0f;                // 卡弹持续计时 s
+    float        jam_clear_s_       = 0.0f;                // 恢复正常运转计时 s
+    uint8_t      jam_streak_        = 0;                   // 连续卡弹计数
+    bool         jam_cap_logged_    = false;               // 达到退弹时长上限后的单次告警抑制
     float        unjam_cooldown_s_  = 0.0f;                // 退弹后卡弹检测冷却 s
 
     SingleState  single_state_      = SingleState::Feed;   // 单发状态机当前阶段
@@ -154,6 +185,7 @@ private:
     float        single_empty_s_    = 0.0f;                // 到位未出弹停留计时 s
     float        single_rem_rad_    = 0.0f;                // 局部剩余角 rad（消除 float 无限积分漂移）
     float        single_pos_i_      = 0.0f;                // 单发位置环积分项 A
+    float        burst_torque_i_    = 0.0f;                // 连发力矩环积分项 A
     bool         shot_drop_latched_ = false;               // 摩擦轮掉速上升沿锁存
 };
 

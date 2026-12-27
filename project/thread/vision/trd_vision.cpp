@@ -254,8 +254,8 @@ void thread_join()
     mailbox_.Close(true);
 }
 
-REGISTER_INIT(thread_init, EarlyInit, High, "vision_init");
-REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "vision_start");
+REGISTER_INIT(thread_init, Early, High, "vision_init");
+REGISTER_THREAD(thread_start, Late, thread_stop, thread_join, App, "vision_start");
 
 REGISTER_SHELL_VAR("vision_enable",              vision_enable_,   var_mutex_);
 REGISTER_SHELL_VAR("vision_rx_seq",              rx_seq_,          var_mutex_);

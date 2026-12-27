@@ -45,7 +45,7 @@ bool thread_start()
     return imu_.Start();
 }
 
-REGISTER_INIT(thread_init, LateInit, High, "imu_init");
-REGISTER_THREAD(thread_start, LateThread, nullptr, nullptr, "imu_start");
+REGISTER_INIT(thread_init, Late, High, "imu_init");
+REGISTER_THREAD(thread_start, Late, nullptr, nullptr, Late, "imu_start");
 
 } // namespace thread::imu

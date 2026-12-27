@@ -245,8 +245,8 @@ void thread_join()
     thread_.Join();
 }
 
-REGISTER_INIT(thread_init, LateInit, Low, "friction_init");
-REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "friction_start");
+REGISTER_INIT(thread_init, Late, Low, "friction_init");
+REGISTER_THREAD(thread_start, Late, thread_stop, thread_join, Late, "friction_start");
 
 REGISTER_SHELL_VAR_NOTIFY("friction_on",         shell_.friction_on,         var_mutex_, SetFrictionOn,        nullptr);
 REGISTER_SHELL_VAR_NOTIFY("feeder_on",           shell_.feeder_on,           var_mutex_, SetFeederOn,          nullptr);

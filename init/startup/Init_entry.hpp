@@ -28,27 +28,18 @@ using InitFunc = bool (*)();
 using ThreadFunc = void (*)();
 
 /**
- * @brief 初始化阶段：按 Pre、Early、Mid、Late、App 顺序执行
+ * @brief 通用生命周期阶段
+ *
+ * Init / Thread 启动按升序执行（Pre → App）；
+ * Thread 退出（亡语）按严格逆序执行（App → Pre），且 start_stage 与 stop_stage 独立可配。
  */
-enum class InitStage
+enum class Stage
 {
-    PreInit = 0,
-    EarlyInit,
-    MidInit,
-    LateInit,
-    AppInit
-};
-
-/**
- * @brief 线程启动阶段：对应阶段初始化完成后执行
- */
-enum class ThreadStage
-{
-    PreThread = 0,
-    EarlyThread,
-    MidThread,
-    LateThread,
-    AppThread
+    Pre = 0,  // 基础设施层（日志、IPC、Shell）
+    Early,    // 早期资源与基础环境
+    Mid,      // 中间层（如总线主站 EtherCAT）
+    Late,     // 传感器与常规业务控制线程
+    App       // 最顶层应用/编排/指令源
 };
 
 /**
@@ -68,7 +59,7 @@ struct InitEntry
 {
     InitFunc        function;   // 初始化函数，返回成功状态
     BootTimingSlot* timing;     // 本项耗时槽（.boot_timing 段）
-    InitStage       stage;      // 所属初始化阶段
+    Stage           stage;      // 所属生命周期阶段
     InitLevel       level;      // 同阶段初始化优先级：High → Mid → Low
     const char*     name;       // 日志中的组件标识
 };
@@ -80,9 +71,10 @@ struct ThreadEntry
 {
     InitFunc        start;        // 创建线程后立即返回
     ThreadFunc      request_stop; // 通知停止并解除阻塞
-    ThreadFunc      join;         // 等待线程退出
+    ThreadFunc      join;         // 等待线程退出（可执行亡语）
     BootTimingSlot* timing;       // 本项耗时槽（.boot_timing 段）
-    ThreadStage     stage;        // 所属线程启动阶段
+    Stage           start_stage;  // 启动阶段：Pre → Early → Mid → Late → App
+    Stage           stop_stage;   // 退出（亡语）阶段：App → Late → Mid → Early → Pre（独立可配）
     const char*     name;         // 日志中的组件标识
 };
 } // namespace init
@@ -104,7 +96,7 @@ struct ThreadEntry
         __attribute__((used, section(".boot_timing"), aligned(8))) = { name_, 0, false };          \
     static const init::InitEntry DUST_JOIN(dust_init_, fn){fn,                                     \
                                                            &DUST_JOIN(dust_timing_, fn),           \
-                                                           init::InitStage::stage_,                \
+                                                           init::Stage::stage_,                    \
                                                            init::InitLevel::level_,                \
                                                            name_};                                 \
     static const init::InitEntry* const DUST_JOIN(dust_init_ptr_, fn)                              \
@@ -115,17 +107,20 @@ struct ThreadEntry
  * @brief 注册线程启动项到 .user_thread 指针表
  *
  * @param fn 线程启动函数，启动后立即返回，不能在此直接阻塞运行
- * @param stage_ 线程启动阶段
+ * @param start_stage_ 线程启动阶段（Stage，升序 Pre → App）
  * @param stop_ 请求停止并解除等待的回调
- * @param join_ 等待线程退出的回调
+ * @param join_ 等待线程退出的回调（可执行亡语）
+ * @param stop_stage_ 线程退出阶段（Stage，逆序 App → Pre，与启动阶段独立可配）
  * @param name_ 线程名称，用于启动日志
  */
-#define REGISTER_THREAD(fn, stage_, stop_, join_, name_)                                           \
+#define REGISTER_THREAD(fn, start_stage_, stop_, join_, stop_stage_, name_)                        \
     static BootTimingSlot DUST_JOIN(dust_timing_, fn)                                              \
         __attribute__((used, section(".boot_timing"), aligned(8))) = { name_, 0, false };          \
     static const init::ThreadEntry DUST_JOIN(dust_thread_, fn){fn, stop_, join_,                   \
                                                                &DUST_JOIN(dust_timing_, fn),       \
-                                                               init::ThreadStage::stage_, name_};  \
+                                                               init::Stage::start_stage_,          \
+                                                               init::Stage::stop_stage_,           \
+                                                               name_};                             \
     static const init::ThreadEntry* const DUST_JOIN(dust_thread_ptr_, fn)                          \
         __attribute__((used, section(".user_thread"), aligned(sizeof(void*)))) =                   \
             &DUST_JOIN(dust_thread_, fn)

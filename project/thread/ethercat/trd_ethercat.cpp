@@ -320,7 +320,7 @@ void thread_join()
     ecat_.Close();
 }
 
-REGISTER_INIT(thread_init, MidInit, High, "ethercat_init");
-REGISTER_THREAD(thread_start, MidThread, thread_stop, thread_join, "ethercat_start");
+REGISTER_INIT(thread_init, Mid, High, "ethercat_init");
+REGISTER_THREAD(thread_start, Mid, thread_stop, thread_join, Mid, "ethercat_start");
 
 } // namespace thread::ethercat

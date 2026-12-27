@@ -499,7 +499,7 @@ static void thread_join()
     Log::Flush();
 }
 
-REGISTER_INIT(thread_init, PreInit, High, "shell_init");
-REGISTER_THREAD(thread_start, PreThread, thread_stop, thread_join, "shell_start");
+REGISTER_INIT(thread_init, Pre, High, "shell_init");
+REGISTER_THREAD(thread_start, Pre, thread_stop, thread_join, Pre, "shell_start");
 
 } // namespace debug

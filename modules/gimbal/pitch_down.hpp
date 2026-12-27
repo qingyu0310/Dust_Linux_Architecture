@@ -134,9 +134,9 @@ public:
     }
 
 private:
-    Config                          config_ {};   // 静态配置，Init 后不变
-    alg::pid::Pid                   pid_    {};   // 位置环
-    alg::trajectory::Curve    curve_  {};   // 目标平滑
+    Config        config_ {};   				// 静态配置，Init 后不变
+    alg::pid::Pid pid_    {};   				// 位置环
+    alg::trajectory::Curve curve_  {};   		// 目标平滑
 };
 
 } // namespace modules::gimbal

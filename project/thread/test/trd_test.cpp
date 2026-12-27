@@ -74,7 +74,7 @@ void thread_join()
     thread_.Join();
 }
 
-REGISTER_INIT(thread_init, LateInit, High, "test_init");
-REGISTER_THREAD(thread_start, LateThread, thread_stop, thread_join, "test_start");
+REGISTER_INIT(thread_init, Late, High, "test_init");
+REGISTER_THREAD(thread_start, Late, thread_stop, thread_join, App, "test_start");
 
 } // namespace thread::test

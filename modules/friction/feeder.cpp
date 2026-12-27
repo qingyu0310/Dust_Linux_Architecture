@@ -46,7 +46,11 @@ void FeederController::Reset()
     unjam_manual_     = false;
     unjam_timer_s_    = 0.0f;
     jam_detect_s_     = 0.0f;
+    jam_clear_s_      = 0.0f;
+    jam_streak_       = 0;
+    jam_cap_logged_   = false;
     unjam_cooldown_s_ = 0.0f;
+    burst_torque_i_   = 0.0f;
     ResetSingle();
     debug_ = FeederDebug {};
 }
@@ -80,17 +84,64 @@ void FeederController::StartSingleStep(float step_rad)
 }
 
 /**
+ * @brief 计算本次退弹反转时长：手动固定用基础时长，自动卡弹按连续次数递增并封顶
+ */
+float FeederController::CalcReverseMs(bool manual) const
+{
+    const float base_ms = std::max(cfg_.unjam.reverse_ms, 0.0f);
+    if (manual)
+    {
+        return base_ms;
+    }
+    const float step_ms = std::max(cfg_.unjam.reverse_step_ms, 0.0f);
+    const float max_ms  = std::max(cfg_.unjam.reverse_max_ms, base_ms);
+    const float extra   = step_ms * static_cast<float>(jam_streak_ > 0 ? jam_streak_ - 1U : 0U);
+    return std::clamp(base_ms + extra, base_ms, max_ms);
+}
+
+/**
  * @brief 进入反转退弹阶段并清空卡弹/慢爬累积状态
  */
 void FeederController::StartUnjam(bool manual)
 {
     unjam_state_    = UnjamState::Reversing;
     unjam_manual_   = manual;
-    unjam_timer_s_  = std::max(cfg_.unjam_reverse_ms * 1e-3f, 0.0f);
+    unjam_timer_s_  = CalcReverseMs(manual) * 1e-3f;
     jam_detect_s_   = 0.0f;
+    jam_clear_s_    = 0.0f;
+    burst_torque_i_ = 0.0f;
     creeping_       = false;
     single_empty_s_ = 0.0f;
     single_pos_i_   = 0.0f;
+}
+
+/**
+ * @brief 连发力矩闭环单拍更新：空转超速软削减目标力矩 + 前馈/PI 跟踪反馈力矩 (current * kt)
+ */
+float FeederController::StepBurstTorque(const FeederInput& in, float kt)
+{
+    const float dir         = (in.target_omega >= 0.0f) ? 1.0f : -1.0f;
+    const float omega_limit = std::fabs(in.target_omega);
+    const float omega_dir   = in.motor.omega * dir;
+
+    float torque_cmd = std::max(cfg_.burst.feed_torque_nm, 0.0f);
+    if (omega_dir > omega_limit)
+    {
+        const float overspeed = omega_dir - omega_limit;
+        torque_cmd = std::max(0.0f, torque_cmd - cfg_.burst.speed_kd * overspeed);
+    }
+
+    const float torque_target = dir * torque_cmd;
+    const float torque_fb     = in.motor.current * kt;
+    const float torque_err    = torque_target - torque_fb;
+
+    burst_torque_i_ = std::clamp(burst_torque_i_ + cfg_.burst.torque_ki * torque_err * in.dt,
+                                 -cfg_.burst.torque_int_max_a, cfg_.burst.torque_int_max_a);
+
+    debug_.torque_ref_nm = torque_target;
+    debug_.torque_fb_nm  = torque_fb;
+    return std::clamp((torque_target / kt) + cfg_.burst.torque_kp * torque_err + burst_torque_i_,
+                      -cfg_.mech.cur_max_a, cfg_.mech.cur_max_a);
 }
 
 /**
@@ -107,7 +158,7 @@ float FeederController::StepSingleShot(const FeederInput& in, float step_rad, bo
         {
             // 检测到出弹：锁存当前角度进入等待，Wait 结束再以该角度步进一个槽位
             single_state_   = SingleState::Wait;
-            single_wait_s_  = std::max(cfg_.single_interval_ms * 1e-3f, kMinWaitS);
+            single_wait_s_  = std::max(cfg_.single.interval_ms * 1e-3f, kMinWaitS);
             single_rem_rad_ = 0.0f;
             single_empty_s_ = 0.0f;
             creeping_       = false;
@@ -116,7 +167,7 @@ float FeederController::StepSingleShot(const FeederInput& in, float step_rad, bo
         else if (creeping_)
         {
             // 空槽慢爬锁存后持续推进，避免在到位边界反复停顿；超前量限幅防卡弹风偏
-            const float creep_omega = std::max(cfg_.creep_omega, kMinCreepOmega);
+            const float creep_omega = std::max(cfg_.single.creep_omega, kMinCreepOmega);
             single_rem_rad_ = std::min(single_rem_rad_ + creep_omega * in.dt, step_rad);
         }
         else if (single_rem_rad_ <= kArriveBandRad)
@@ -141,11 +192,11 @@ float FeederController::StepSingleShot(const FeederInput& in, float step_rad, bo
         }
     }
 
-    single_pos_i_ = std::clamp(single_pos_i_ + cfg_.pos_ki * single_rem_rad_ * in.dt,
-                               -cfg_.pos_int_max, cfg_.pos_int_max);
-    const float fric_ff = alg::controller::CoulombViscousFriction(single_rem_rad_, cfg_.fric_c_kt, kFricSmoothRad);
-    return std::clamp(cfg_.pos_kp * single_rem_rad_ - cfg_.pos_kd * in.motor.omega + single_pos_i_ + fric_ff,
-                      -cfg_.cur_max_a, cfg_.cur_max_a);
+    single_pos_i_ = std::clamp(single_pos_i_ + cfg_.single.pos_ki * single_rem_rad_ * in.dt,
+                               -cfg_.single.pos_int_max, cfg_.single.pos_int_max);
+    const float fric_ff = alg::controller::CoulombViscousFriction(single_rem_rad_, cfg_.mech.fric_c_kt, kFricSmoothRad);
+    return std::clamp(cfg_.single.pos_kp * single_rem_rad_ - cfg_.single.pos_kd * in.motor.omega + single_pos_i_ + fric_ff,
+                      -cfg_.mech.cur_max_a, cfg_.mech.cur_max_a);
 }
 
 /**
@@ -153,7 +204,7 @@ float FeederController::StepSingleShot(const FeederInput& in, float step_rad, bo
  */
 int16_t FeederController::ClampToRaw(float cur_a) const
 {
-    const float clamped = std::clamp(cur_a, -cfg_.cur_max_a, cfg_.cur_max_a);
+    const float clamped = std::clamp(cur_a, -cfg_.mech.cur_max_a, cfg_.mech.cur_max_a);
     return static_cast<int16_t>(std::lround(clamped * kFeederAmpToRaw));
 }
 
@@ -173,7 +224,7 @@ int16_t FeederController::Step(const FeederInput& in)
     {
         StartUnjam(true);
         DUST_LOG_INF("feeder: manual unjam triggered (%.0f ms)",
-                     static_cast<double>(cfg_.unjam_reverse_ms));
+                     static_cast<double>(cfg_.unjam.reverse_ms));
     }
 
     if (unjam_cooldown_s_ > 0.0f)
@@ -181,8 +232,8 @@ int16_t FeederController::Step(const FeederInput& in)
         unjam_cooldown_s_ = std::max(0.0f, unjam_cooldown_s_ - in.dt);
     }
 
-    const float kt            = std::max(cfg_.kt_nm_per_a, 1e-3f);
-    const float step_rad      = kTwoPi / std::max(cfg_.slots, 1.0f);
+    const float kt            = std::max(cfg_.mech.kt_nm_per_a, 1e-3f);
+    const float step_rad      = kTwoPi / std::max(cfg_.mech.slots, 1.0f);
     const bool  torque_direct = (std::fabs(in.direct_torque) >= kMinTorqueNm);
     const bool  single_mode   = (!torque_direct && in.mode == FeederMode::Single
                                  && std::fabs(in.target_omega) >= kMinOmegaRadS);
@@ -210,24 +261,80 @@ int16_t FeederController::Step(const FeederInput& in)
         ResetSingle();
     }
 
-    // 推弹保护覆盖连发力矩环、单发角度环（含慢爬）及正向直接力矩模式；触发后当拍直接落入 Reversing
+    // 推弹保护：同时判定低速 + 有效电流（连发/直接力矩按目标力矩自适应降低门槛，避免低于硬阈值 2.6A 时失效）
+    const bool single_pushing = (single_state_ == SingleState::Feed)
+                             && (single_rem_rad_ > kArriveBandRad || creeping_);
     const bool forward_active = (unjam_state_ == UnjamState::Idle)
                              && (torque_direct ? (in.direct_torque > kMinTorqueNm)
-                                               : (single_mode ? (single_state_ == SingleState::Feed)
+                                               : (single_mode ? single_pushing
                                                               : (burst_mode && in.target_omega > kMinOmegaRadS)));
     if (forward_active && unjam_cooldown_s_ <= 0.0f)
     {
-        const bool jammed = (std::fabs(in.motor.omega) < cfg_.jam_omega)
-                         && (std::fabs(in.motor.current) >= cfg_.jam_cur_a);
-        jam_detect_s_ = jammed ? (jam_detect_s_ + in.dt) : 0.0f;
-
-        if (jam_detect_s_ >= cfg_.jam_detect_ms * 1e-3f)
+        float cur_thresh = cfg_.unjam.jam_cur_a;
+        if (torque_direct)
         {
+            cur_thresh = std::min(cur_thresh, 0.5f * in.direct_torque / kt);
+        }
+        else if (burst_mode)
+        {
+            cur_thresh = std::min(cur_thresh, 0.5f * std::max(cfg_.burst.feed_torque_nm, 0.0f) / kt);
+        }
+
+        const bool jammed = (std::fabs(in.motor.omega) < cfg_.unjam.jam_omega)
+                         && (std::fabs(in.motor.current) >= cur_thresh);
+        if (jammed)
+        {
+            jam_detect_s_ += in.dt;
+            jam_clear_s_   = 0.0f;
+        }
+        else
+        {
+            jam_detect_s_ = 0.0f;
+            if (jam_streak_ > 0 && std::fabs(in.motor.omega) >= cfg_.unjam.jam_omega)
+            {
+                jam_clear_s_ += in.dt;
+                if (jam_clear_s_ >= std::max(cfg_.unjam.clear_ms, 0.0f) * 1e-3f)
+                {
+                    jam_clear_s_ = 0.0f;
+                    --jam_streak_;
+                    // 退回上限以下时解除告警抑制，最低保留 reverse_ms 下限（streak=0/1 均为 base_ms）
+                    const float max_ms = std::max(cfg_.unjam.reverse_max_ms, std::max(cfg_.unjam.reverse_ms, 0.0f));
+                    if (CalcReverseMs(false) < max_ms - 1e-3f)
+                    {
+                        jam_cap_logged_ = false;
+                    }
+                }
+            }
+            else
+            {
+                jam_clear_s_ = 0.0f;
+            }
+        }
+
+        if (jam_detect_s_ >= cfg_.unjam.detect_ms * 1e-3f)
+        {
+            const float max_ms = std::max(cfg_.unjam.reverse_max_ms, std::max(cfg_.unjam.reverse_ms, 0.0f));
+            // 仅在尚未触顶时递增档位，确保恢复正常后首个 clear_ms 就能立即开始衰减
+            if (jam_streak_ < 255U && (jam_streak_ == 0U || CalcReverseMs(false) < max_ms - 1e-3f))
+            {
+                ++jam_streak_;
+            }
+            const float rev_ms = CalcReverseMs(false);
+            const bool  capped = (rev_ms >= max_ms - 1e-3f);
             StartUnjam(false);
-            DUST_LOG_WRN("feeder: jam detected (omega=%.2f cur=%.2f), reversing %.0f ms",
-                         static_cast<double>(in.motor.omega),
-                         static_cast<double>(in.motor.current),
-                         static_cast<double>(cfg_.unjam_reverse_ms));
+            if (!capped || !jam_cap_logged_)
+            {
+                DUST_LOG_WRN("feeder: jam detected (omega=%.2f cur=%.2f streak=%u), reversing %.0f ms%s",
+                             static_cast<double>(in.motor.omega),
+                             static_cast<double>(in.motor.current),
+                             static_cast<unsigned>(jam_streak_),
+                             static_cast<double>(rev_ms),
+                             capped ? " [MAX, suppressing repeats]" : "");
+                if (capped)
+                {
+                    jam_cap_logged_ = true;
+                }
+            }
         }
     }
     else
@@ -236,10 +343,23 @@ int16_t FeederController::Step(const FeederInput& in)
     }
 
     float cur_ref_a = 0.0f;
+    debug_.torque_ref_nm = 0.0f;
+    debug_.torque_fb_nm  = in.motor.current * kt;
+
     switch (unjam_state_)
     {
         case UnjamState::Reversing:
-            cur_ref_a = -cfg_.unjam_torque_nm / kt;
+        {
+            // 脱卡前保留全额退弹力矩，脱卡后按 reverse_omega 软削减力矩避免猛甩跳过落弹口
+            float rev_torque = std::max(cfg_.unjam.torque_nm, 0.0f);
+            const float rev_omega = -in.motor.omega;
+            const float rev_limit = std::max(cfg_.unjam.reverse_omega, 0.0f);
+            if (rev_limit > 0.0f && rev_omega > rev_limit)
+            {
+                rev_torque = std::max(0.0f, rev_torque - cfg_.burst.speed_kd * (rev_omega - rev_limit));
+            }
+            debug_.torque_ref_nm = -rev_torque;
+            cur_ref_a            = -rev_torque / kt;
             unjam_timer_s_ -= in.dt;
             if (unjam_timer_s_ <= 0.0f)
             {
@@ -247,7 +367,7 @@ int16_t FeederController::Step(const FeederInput& in)
                 {
                     unjam_state_      = UnjamState::Idle;
                     unjam_manual_     = false;
-                    unjam_cooldown_s_ = std::max(cfg_.unjam_cooldown_ms * 1e-3f, 0.0f);
+                    unjam_cooldown_s_ = std::max(cfg_.unjam.cooldown_ms * 1e-3f, 0.0f);
                     if (single_mode)
                     {
                         StartSingleStep(step_rad);
@@ -256,10 +376,11 @@ int16_t FeederController::Step(const FeederInput& in)
                 else
                 {
                     unjam_state_   = UnjamState::Pausing;
-                    unjam_timer_s_ = std::max(cfg_.unjam_pause_ms * 1e-3f, 0.0f);
+                    unjam_timer_s_ = std::max(cfg_.unjam.pause_ms * 1e-3f, 0.0f);
                 }
             }
             break;
+        }
 
         case UnjamState::Pausing:
             cur_ref_a = 0.0f;
@@ -267,7 +388,7 @@ int16_t FeederController::Step(const FeederInput& in)
             if (unjam_timer_s_ <= 0.0f)
             {
                 unjam_state_      = UnjamState::Idle;
-                unjam_cooldown_s_ = std::max(cfg_.unjam_cooldown_ms * 1e-3f, 0.0f);
+                unjam_cooldown_s_ = std::max(cfg_.unjam.cooldown_ms * 1e-3f, 0.0f);
                 if (single_mode)
                 {
                     StartSingleStep(step_rad);
@@ -279,21 +400,28 @@ int16_t FeederController::Step(const FeederInput& in)
         default:
             if (torque_direct)
             {
-                cur_ref_a = in.direct_torque / kt;
+                burst_torque_i_      = 0.0f;
+                debug_.torque_ref_nm = in.direct_torque;
+                cur_ref_a            = in.direct_torque / kt;
             }
             else if (single_mode)
             {
-                cur_ref_a = StepSingleShot(in, step_rad, shot_edge);
+                burst_torque_i_ = 0.0f;
+                cur_ref_a       = StepSingleShot(in, step_rad, shot_edge);
             }
             else if (burst_mode)
             {
-                // 连发模式直接按目标力矩换算电流输出，仅用 target_omega 决定方向
-                cur_ref_a = std::copysign(cfg_.feed_torque_nm / kt, in.target_omega);
+                cur_ref_a = StepBurstTorque(in, kt);
+            }
+            else
+            {
+                burst_torque_i_ = 0.0f;
             }
             break;
     }
 
     debug_.unjam_state    = unjam_state_;
+    debug_.jam_streak     = jam_streak_;
     debug_.single_state   = single_state_;
     debug_.creeping       = creeping_;
     debug_.single_rem_rad = single_rem_rad_;
