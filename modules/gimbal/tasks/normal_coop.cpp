@@ -11,6 +11,7 @@
 #include "modules/gimbal/tasks/normal_coop.hpp"
 
 #include <cmath>
+#include "algorithm/math/angle.hpp"
 
 namespace modules::gimbal
 {

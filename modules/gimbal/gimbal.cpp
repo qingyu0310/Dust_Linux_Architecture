@@ -61,6 +61,13 @@ void GimbalManager::SetShellCmd(uint8_t cmd)
         return;
     }
 
+    if (cmd == Cmd::UpPitchZero)
+    {
+        pending_up_pitch_zero_ = true;
+        shell_cmd_             = Cmd::Normal;
+        return;
+    }
+
     shell_cmd_ = cmd;
 }
 
@@ -137,6 +144,13 @@ void GimbalManager::SetUpFeedforward(float ff_vel, float ff_acc)
     pitch_up_.SetFeedforward(ff_vel, ff_acc);
 }
 
+void GimbalManager::SetUpLeadMs(float lead_ms)
+{
+    std::lock_guard<std::mutex> lock(control_mutex_);
+
+    pitch_up_.SetLeadTime(lead_ms * 0.001f);
+}
+
 void GimbalManager::SetSmallYawFeedforward(float ff_vel, float ff_acc)
 {
     std::lock_guard<std::mutex> lock(control_mutex_);
@@ -180,6 +194,45 @@ void GimbalManager::ConsumeBigYawZeroRequest(const topic::gimbal::Feedback& feed
 
     DUST_LOG_INF("big_yaw zero set: raw=%.2f deg -> new zero_offset=%.2f deg (old=%.2f deg)",
                  static_cast<double>(big_raw.position * kRadToDeg),
+                 static_cast<double>(new_zero * kRadToDeg),
+                 static_cast<double>(old_zero * kRadToDeg));
+}
+
+void GimbalManager::ConsumeUpPitchZeroRequest(const topic::gimbal::Feedback& feedback)
+{
+    bool do_zero = false;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (pending_up_pitch_zero_)
+        {
+            pending_up_pitch_zero_ = false;
+            do_zero                = true;
+        }
+    }
+    if (!do_zero)
+    {
+        return;
+    }
+
+    const motor::Feedback up_raw = ToMotor(feedback.motor[static_cast<uint8_t>(Slot::UpPitch)]);
+    if (!std::isfinite(up_raw.position))
+    {
+        return;
+    }
+
+    const float old_zero = pitch_up_.ZeroOffset();
+    const float new_zero = pitch_up_.ToJoint(motor::Feedback{ motor::State::Enabled, up_raw.position, 0.0f, 0.0f }).position + old_zero;
+    pitch_up_.SetZeroOffset(new_zero);
+    pitch_up_.Reset();
+    calib_dirty_ = true;
+
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        target_.up = 0.0f;
+    }
+
+    DUST_LOG_INF("up_pitch zero set: raw=%.2f deg -> new zero_offset=%.2f deg (old=%.2f deg)",
+                 static_cast<double>(up_raw.position * kRadToDeg),
                  static_cast<double>(new_zero * kRadToDeg),
                  static_cast<double>(old_zero * kRadToDeg));
 }
@@ -254,6 +307,24 @@ void GimbalManager::LogTickDebug(const TickContext& ctx, const Output& out) cons
                  static_cast<double>(ctx.feedback.motor[up].torque),
                  static_cast<unsigned>(ctx.feedback.motor[up].status),
                  static_cast<double>(ctx.dt));
+
+    // 单行同步对比：IMU 姿态 vs 电机编码器（同一拍，零时差）
+    const motor::Joint up_j = pitch_up_.ToJoint(ToMotor(ctx.feedback.motor[up]));
+    const float enc_yaw_deg = (ctx.big_joint.position + ctx.small_joint.position) * kRadToDeg;
+    const float acc_norm    = std::sqrt(ctx.attitude.accel[0] * ctx.attitude.accel[0] +
+                                        ctx.attitude.accel[1] * ctx.attitude.accel[1] +
+                                        ctx.attitude.accel[2] * ctx.attitude.accel[2]);
+    DUST_LOG_DBG("gimbal_cmp",
+                 "imu_p=%.2f enc_p=%.2f imu_y=%.2f enc_y=%.2f roll=%.2f g=%.2f/%.2f/%.2f |a|=%.2f",
+                 static_cast<double>(ctx.attitude.pitch),
+                 static_cast<double>(up_j.position * kRadToDeg),
+                 static_cast<double>(ctx.attitude.YawRad() * kRadToDeg),
+                 static_cast<double>(enc_yaw_deg),
+                 static_cast<double>(ctx.attitude.roll),
+                 static_cast<double>(ctx.attitude.gyro[0]),
+                 static_cast<double>(ctx.attitude.gyro[1]),
+                 static_cast<double>(ctx.attitude.gyro[2]),
+                 static_cast<double>(acc_norm));
 }
 
 void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::imu::Attitude& attitude, float dt, Output& out)
@@ -261,6 +332,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
     out = Output {};
 
     ConsumeBigYawZeroRequest(feedback);
+    ConsumeUpPitchZeroRequest(feedback);
 
     uint8_t           shell_cmd = 0;
     uint8_t           lift_cmd  = 1;
@@ -383,6 +455,10 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 
 void GimbalManager::ResetAll()
 {
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        target_.up = 0.0f;
+    }
     coop_task_.Reset();
     small_calib_.Reset();
     down_calib_.Reset();
@@ -396,6 +472,7 @@ GimbalManager::CalibData GimbalManager::GetCalib() const
     return CalibData {
         big_yaw_.ZeroOffset()    * kRadToDeg,
         small_yaw_.ZeroOffset()  * kRadToDeg,
+        pitch_up_.ZeroOffset()   * kRadToDeg,
         pitch_down_.ZeroOffset() * kRadToDeg,
         pitch_down_.MinPosition() * kRadToDeg,
         pitch_down_.MaxPosition() * kRadToDeg,

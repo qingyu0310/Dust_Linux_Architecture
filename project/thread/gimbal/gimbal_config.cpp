@@ -125,6 +125,11 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
     yaml_cfg_.Read("up_pitch", "fric_smooth", 			cfg.pitch_up.fric_smooth);
     yaml_cfg_.Read("up_pitch", "ff_vel", 				cfg.pitch_up.ff_vel);
     yaml_cfg_.Read("up_pitch", "ff_acc", 				cfg.pitch_up.ff_acc);
+    float up_lead_ms = 0.0f;
+    if (yaml_cfg_.Read("up_pitch", "ff_lead_ms", up_lead_ms))
+    {
+        cfg.pitch_up.ff_lead_s = up_lead_ms * 0.001f;
+    }
 
     // 下 pitch
     ReadMotorBase("down_pitch", cfg.pitch_down.motor);
@@ -161,6 +166,7 @@ void SaveCalibToYaml(const GimbalManager::CalibData& calib)
 {
     yaml_cfg_.Set("big_yaw",    "zero_offset_deg",  Round2(calib.big_yaw_zero_deg));
     yaml_cfg_.Set("small_yaw",  "zero_offset_deg",  Round2(calib.small_yaw_zero_deg));
+    yaml_cfg_.Set("up_pitch",   "zero_offset_deg",  Round2(calib.up_pitch_zero_deg));
     yaml_cfg_.Set("down_pitch", "zero_offset_deg",  Round2(calib.down_pitch_zero_deg));
     yaml_cfg_.Set("down_pitch", "position_min_deg", Round2(calib.down_pitch_min_deg));
     yaml_cfg_.Set("down_pitch", "position_max_deg", Round2(calib.down_pitch_max_deg));

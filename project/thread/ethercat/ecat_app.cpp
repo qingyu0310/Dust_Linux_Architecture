@@ -10,12 +10,15 @@
 
 #include "pdo_layout.hpp"
 #include "log.hpp"
+#include "var.hpp"
 #include "topic/chassis/chassis.hpp"
 #include "topic/friction/friction.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include "topic/imu/imu.hpp"
 #include "project/thread/vision/trd_vision.hpp"
+#include <atomic>
 #include <cstring>
+#include <mutex>
 
 namespace thread::ethercat::app
 {
@@ -27,7 +30,27 @@ static Subscriber<gimbal::Command>   gimbal_sub_    {gimbal::sub_};  	// 云台�
 static Subscriber<friction::Command> friction_sub_  {friction::sub_};   // 摩擦轮命令订阅者
 static bool entered_       = false;          									// 是否已打印进入 APP 提示
 static bool reset_to_boot_ = false;          									// 检测到新固件，正请求下位机软复位回 Bootloader
-static uint32_t vision_div_ = 0;                                                // 1 kHz -> 500 Hz 分频计数
+static uint32_t          vision_div_        = 0;        // 1 kHz -> 500 Hz 分频计数
+static std::mutex        debug_mode_mutex_;             // 保护 debug_mode_ shell 变量
+static uint8_t           debug_mode_        = 0;        // 调试模式：0=正常，1=禁止所有电机发力
+static std::atomic<bool> debug_mode_active_ {false};    // 供 1 kHz BuildTx 无锁读取
+
+/**
+ * @brief shell 修改 debug_mode 时的回调：同步原子标志并打印单次状态切换日志
+ */
+static void OnDebugModeChanged(const debug::VarEntry&, double, void*)
+{
+    const bool enable = (debug_mode_ != 0);
+    debug_mode_active_.store(enable, std::memory_order_release);
+    if (enable)
+    {
+        DUST_LOG_WRN("ecat: debug_mode=1 (all motors disabled, outputs forced to 0)");
+    }
+    else
+    {
+        DUST_LOG_OK("ecat: debug_mode=0 (normal motor output restored)");
+    }
+}
 
 /**
  * @brief 重置 APP 会话状态（断链重建或切回 Bootloader 时调用）
@@ -77,6 +100,17 @@ void BuildTx(RawPdo& out)
     {
         outputs.Fill(chassis::Command{}, gimbal::Command{}, friction::Command{});
         outputs.header.node_cmd = 1;  // 安全停机并软复位进入 Bootloader
+    }
+    else if (debug_mode_active_.load(std::memory_order_acquire))
+    {
+        // 调试模式硬门禁：全轴力矩/电流强制清零，云台下发 Disable，且 flags=0 禁止下位机转发
+        gimbal::Command gimbal_disable {};
+        for (uint8_t i = 0; i < kGimbalCount; ++i)
+        {
+            gimbal_disable.cmd[i] = gimbal::Cmd::Disable;
+        }
+        outputs.Fill(chassis::Command{}, gimbal_disable, friction::Command{});
+        outputs.header.flags = 0;
     }
     else
     {
@@ -255,5 +289,7 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
                  static_cast<double>(friction_motor[0].current), static_cast<double>(friction_motor[1].current),
                  static_cast<double>(feeder_motor.current));
 }
+
+REGISTER_SHELL_VAR_NOTIFY("debug_mode", debug_mode_, debug_mode_mutex_, OnDebugModeChanged, nullptr);
 
 } // namespace thread::ethercat::app

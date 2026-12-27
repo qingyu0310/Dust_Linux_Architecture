@@ -29,7 +29,7 @@ namespace modules::imu
  * @param config EKF 配置
  * @return true=初始化完成
  */
-bool ImuManager::Init(ImuStartMode mode, const ImuOffsetData& offset, const alg::attitude::QuaternionEkf::Config& config)
+bool ImuManager::Init(ImuStartMode mode, const ImuOffsetData& offset, const alg::attitude::MahonyFilter::Config& config)
 {
     config_ = config;
 
@@ -49,7 +49,7 @@ bool ImuManager::Init(ImuStartMode mode, const ImuOffsetData& offset, const alg:
     }
 
     // 照下位机 ImuManager::Init：零偏确定后才初始化姿态解算器
-    ekf_.Init(config_);
+    filter_.Init(config_);
 
     ready_ = true;
 
@@ -217,7 +217,7 @@ void ImuManager::Solve(const topic::imu::Raw& raw)
         return;   // 首帧没有 dt；异常间隔丢帧
     }
 
-    Sample sample {};
+    alg::attitude::ImuSample sample {};
 
     for (uint8_t i = 0; i < 3; ++i)
     {
@@ -227,9 +227,9 @@ void ImuManager::Solve(const topic::imu::Raw& raw)
 
     sample.dt = dt;
 
-    ekf_.Update(sample);
+    filter_.Update(sample);
 
-    const auto& state = ekf_.GetState();
+    const auto& state = filter_.GetState();
 
     topic::imu::Attitude attitude {};
 

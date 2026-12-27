@@ -15,7 +15,7 @@
 #pragma once
 
 #include <cstdint>
-#include "algorithm/filter/quaternion/quaternion.hpp"
+#include "algorithm/filter/mahony/mahony.hpp"
 #include "thread.hpp"
 #include "topic/imu/imu.hpp"
 
@@ -59,7 +59,7 @@ public:
      * @param config EKF 配置（默认值即下位机整定值）
      * @return true=初始化完成
      */
-    bool Init(ImuStartMode mode, const ImuOffsetData& offset, const alg::attitude::QuaternionEkf::Config& config);
+    bool Init(ImuStartMode mode, const ImuOffsetData& offset, const alg::attitude::MahonyFilter::Config& config);
 
     /**
      * @brief 启动周期解算线程
@@ -117,8 +117,8 @@ private:
     static constexpr float    kMaxDtS             = 0.1f;   // 单帧 dt 上限，异常间隔丢帧
 
     init::Thread                            thread_ {};                                 // 解算线程
-    alg::attitude::QuaternionEkf            ekf_ {};                                    // 四元数 EKF
-    alg::attitude::QuaternionEkf::Config    config_ {};                                 // EKF 配置，标定后用于 Init
+    alg::attitude::MahonyFilter             filter_ {};                                 // Mahony 互补滤波
+    alg::attitude::MahonyFilter::Config     config_ {};                                 // 滤波器配置，标定后用于 Init
     topic::Subscriber<topic::imu::Raw>      sub_ {topic::imu::pub_};                    // 原始帧订阅者
     Calibration                             calib_ {};                                  // 静态零偏
     Stream                                  stream_ {};                                 // 输入流状态

@@ -123,6 +123,19 @@ bool PassDivisor(LogEntry* e);
 // ========== 向命令层暴露的 DBG 操作 ==========
 
 /**
+ * @brief 无锁快路径：判断指定 DBG 条目是否为当前选中条目
+ * @param e DBG 条目（FindOrCreateDebugEntry 缓存值）
+ * @return true=当前选中；false=静默跳过（不加锁、不格式化）
+ */
+bool IsDebugActiveFast(const LogEntry* e);
+
+/**
+ * @brief 取 DBG 注册表代数（仅 Init/Reset 递增，用于调用点缓存失效判断）
+ * @return 当前注册表代数
+ */
+uint64_t RegistryGeneration();
+
+/**
  * @brief 按名字查 DBG 条目，首见创建（同名复用同一条目）
  * @param name DBG 名字（字符串字面量）
  * @return 条目指针；池满返回 nullptr
