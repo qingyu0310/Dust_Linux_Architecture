@@ -93,6 +93,18 @@ config TRD_FRICTION
 
 # ============================================================================
 
+# =================               TRD_VISION              ====================
+
+config TRD_VISION
+    bool "Vision shared-memory mailbox thread"
+    default y
+    depends on TRD_ETHERCAT
+    help
+      视觉共享内存邮箱线程（/dust_vision_mailbox，500 Hz）：
+      向视觉进程发布 IMU 与云台状态，并接收自瞄目标与开火命令。
+
+# ============================================================================
+
 # =================               TRD_TEST               ====================
 
 config TRD_TEST

@@ -19,6 +19,7 @@
 #include "var.hpp"
 #include "trd_chassis.hpp"
 #include "../gimbal/trd_gimbal.hpp"
+#include "algorithm/controller/feedforward/friction_ff.hpp"
 #include "algorithm/controller/pid/pid.hpp"
 #include "topic/chassis/chassis.hpp"
 #include "topic/gimbal/gimbal.hpp"
@@ -74,14 +75,14 @@ static float FrictionFeedforward(uint8_t wheel, float target, float omega)
     const float b        = forward ? params_.fric_b[wheel] : params_.fric_b_neg[wheel];
     const float a_static = forward ? params_.fric_static[wheel] : params_.fric_static_neg[wheel];
 
-    // 方向：用目标转速，平滑宽度小，低速目标也能拿到满静摩擦
-    const float s = std::tanh(target / params_.fric_static_smooth);
-
-    // 静摩擦随实际转速平方指数衰减回库仑值
-    const float r     = omega / params_.fric_smooth;
-    const float a_eff = a + (a_static - a) * std::exp(-r * r);
-
-    return a_eff * s + b * target;
+    const alg::controller::StribeckParams params {
+        a,
+        a_static,
+        params_.fric_static_smooth,
+        params_.fric_smooth,
+        b,
+    };
+    return alg::controller::StribeckFriction(target, omega, params);
 }
 
 /**

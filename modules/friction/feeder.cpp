@@ -9,6 +9,7 @@
  */
 
 #include "modules/friction/feeder.hpp"
+#include "algorithm/controller/feedforward/friction_ff.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -142,7 +143,7 @@ float FeederController::StepSingleShot(const FeederInput& in, float step_rad, bo
 
     single_pos_i_ = std::clamp(single_pos_i_ + cfg_.pos_ki * single_rem_rad_ * in.dt,
                                -cfg_.pos_int_max, cfg_.pos_int_max);
-    const float fric_ff = cfg_.fric_c_kt * std::tanh(single_rem_rad_ / kFricSmoothRad);
+    const float fric_ff = alg::controller::CoulombViscousFriction(single_rem_rad_, cfg_.fric_c_kt, kFricSmoothRad);
     return std::clamp(cfg_.pos_kp * single_rem_rad_ - cfg_.pos_kd * in.motor.omega + single_pos_i_ + fric_ff,
                       -cfg_.cur_max_a, cfg_.cur_max_a);
 }

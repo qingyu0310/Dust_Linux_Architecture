@@ -15,7 +15,9 @@
 #include "topic/friction/friction.hpp"
 #include "topic/gimbal/gimbal.hpp"
 #include "topic/imu/imu.hpp"
+#ifdef CONFIG_TRD_VISION
 #include "project/thread/vision/trd_vision.hpp"
+#endif
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -25,15 +27,17 @@ namespace thread::ethercat::app
 
 using namespace topic;
 
-static Subscriber<chassis::Command>  chassis_sub_   {chassis::sub_};  	// 底盘命令订阅者（过期判定在 Channel 内）
-static Subscriber<gimbal::Command>   gimbal_sub_    {gimbal::sub_};  	// 云台命令订阅者
-static Subscriber<friction::Command> friction_sub_  {friction::sub_};   // 摩擦轮命令订阅者
+static Subscriber<chassis::Command>  chassis_sub_   {chassis::sub_};   // 底盘命令订阅者（过期判定在 Channel 内）
+static Subscriber<gimbal::Command>   gimbal_sub_    {gimbal::sub_};    // 云台命令订阅者
+static Subscriber<friction::Command> friction_sub_  {friction::sub_};  // 摩擦轮命令订阅者
+
 static bool entered_       = false;          									// 是否已打印进入 APP 提示
 static bool reset_to_boot_ = false;          									// 检测到新固件，正请求下位机软复位回 Bootloader
-static uint32_t          vision_div_        = 0;        // 1 kHz -> 500 Hz 分频计数
-static std::mutex        debug_mode_mutex_;             // 保护 debug_mode_ shell 变量
-static uint8_t           debug_mode_        = 0;        // 调试模式：0=正常，1=禁止所有电机发力
-static std::atomic<bool> debug_mode_active_ {false};    // 供 1 kHz BuildTx 无锁读取
+
+static uint32_t          vision_div_        = 0;        						// 1 kHz -> 500 Hz 分频计数
+static std::mutex        debug_mode_mutex_;             						// 保护 debug_mode_ shell 变量
+static uint8_t           debug_mode_        = 0;        						// 调试模式：0=正常，1=禁止所有电机发力
+static std::atomic<bool> debug_mode_active_ {false};    					   // 供 1 kHz BuildTx 无锁读取
 
 /**
  * @brief shell 修改 debug_mode 时的回调：同步原子标志并打印单次状态切换日志
@@ -229,16 +233,18 @@ void HandleRx(const RawPdo& in, uint16_t last_wkc, uint16_t expected_wkc)
         topic::imu::pub_.Publish(raw);  // 原始量交给 IMU 线程，ecat 不做解算
     }
 
+#ifdef CONFIG_TRD_VISION
     if ((++vision_div_ & 1u) == 0u)
     {
         thread::vision::PublishFromEcat(inputs.imu, inputs.gimbal_feedback);
     }
+#endif
 
-    const auto& header       = inputs.header;
-    const auto& remote       = inputs.remote;
-    const auto& imu          = inputs.imu;
-    const auto& motor        = inputs.motor_feedback;
-    const auto& gimbal_motor = inputs.gimbal_feedback;
+    const auto& header       	= inputs.header;
+    const auto& remote       	= inputs.remote;
+    const auto& imu          		= inputs.imu;
+    const auto& motor      = inputs.motor_feedback;
+    const auto& gimbal_motor	= inputs.gimbal_feedback;
 
     DUST_LOG_DBG("ecat_header",
                  "seq=%u tick_us=%u wkc=%u/%u",

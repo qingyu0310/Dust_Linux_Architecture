@@ -17,7 +17,7 @@
 #include <functional>
 #include <utility>
 
-namespace algorithm::filter {
+namespace alg::filter {
 
 /**
 * @brief 扩展卡尔曼滤波：过程与观测模型都是非线性的，各自在当前估计点用雅可比矩阵做一阶线性化，再按标准卡尔曼递推更新状态与协方差
@@ -187,4 +187,4 @@ private:
     std::uint64_t   nis_failures_ {0};                          // NIS 超阈值的次数
 };
 
-} // namespace algorithm::filter
+} // namespace alg::filter

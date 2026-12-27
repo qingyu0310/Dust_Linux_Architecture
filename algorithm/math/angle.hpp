@@ -12,7 +12,7 @@
 
 #include <cmath>
 
-namespace algorithm::math {
+namespace alg::math {
 
 /**
  * @brief 弧度归一化到 [-pi, pi]
@@ -59,4 +59,43 @@ inline double radian_error_pm_pi(double current_radian, double target_radian)
     return error;
 }
 
-} // namespace algorithm::math
+/**
+ * @brief 多圈角度连续解卷器：把 [-pi, pi] 周期角展开为无跳变的连续弧度
+ */
+class AngleUnwrapper
+{
+public:
+    void Reset() noexcept
+    {
+        prev_      = 0.0f;
+        unwrapped_ = 0.0f;
+        ready_     = false;
+    }
+
+    /**
+     * @brief 输入当前周期角（rad），返回连续解卷角（rad）
+     */
+    float Update(float angle_rad) noexcept
+    {
+        if (!ready_)
+        {
+            prev_      = angle_rad;
+            unwrapped_ = angle_rad;
+            ready_     = true;
+            return unwrapped_;
+        }
+        unwrapped_ += static_cast<float>(normalize_radian_pm_pi(static_cast<double>(angle_rad - prev_)));
+        prev_       = angle_rad;
+        return unwrapped_;
+    }
+
+    float Value() const noexcept { return unwrapped_; }
+    bool  Ready() const noexcept { return ready_; }
+
+private:
+    float prev_      = 0.0f;
+    float unwrapped_ = 0.0f;
+    bool  ready_     = false;
+};
+
+} // namespace alg::math

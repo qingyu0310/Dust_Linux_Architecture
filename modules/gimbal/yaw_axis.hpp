@@ -13,8 +13,10 @@
 #include <algorithm>
 #include <cmath>
 #include <Eigen/Dense>
+#include "algorithm/controller/feedforward/friction_ff.hpp"
 #include "algorithm/controller/lqr/lqr.hpp"
 #include "algorithm/filter/low_pass/low_pass_filter.hpp"
+#include "algorithm/filter/notch/notch_filter.hpp"
 #include "algorithm/math/angle.hpp"
 #include "algorithm/observer/eso/eso.hpp"
 #include "modules/motor/dm_motor.hpp"
@@ -137,16 +139,16 @@ public:
 private:
     static float Wrap(float rad)
     {
-        return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(rad)));
+        return static_cast<float>(alg::math::normalize_radian_pm_pi(static_cast<double>(rad)));
     }
 
-    float                                    world_ref_  = 0.0f;        // 世界目标角 rad
-    float                                    big_ref_    = 0.0f;        // 大 yaw 参考关节角 rad
-    float                                    prev_base_  = 0.0f;        // 上一拍底盘朝向 rad
-    algorithm::filter::CascadeLowPass<2>     base_lpf_    { 1.0f };     // 打滑残差两级 1 Hz 低通（只修慢漂，避开 3 Hz 机架晃动自激）
-    algorithm::filter::FirstOrderLowPass     big_vel_lpf_ { 12.0f };    // 超限/打滑参考速度 12 Hz 低通（压 9~11 Hz 耦合微振）
-    bool                                     base_ready_  = false;      // 是否已记录上一拍底盘朝向
-    bool  ready_      = false;  // 是否已用当前姿态初始化
+    float  world_ref_  = 0.0f;        												// 世界目标角 rad
+    float  big_ref_    = 0.0f;        												// 大 yaw 参考关节角 rad
+    // float  prev_base_  = 0.0f;        												// 上一拍底盘朝向 rad
+    alg::filter::CascadeLowPass<2> base_lpf_    { 1.0f };     		// 打滑残差两级 1 Hz 低通（只修慢漂，避开 3 Hz 机架晃动自激）
+    alg::filter::FirstOrderLowPass big_vel_lpf_ { 12.0f };    		// 超限/打滑参考速度 12 Hz 低通（压 9~11 Hz 耦合微振）
+    bool  base_ready_  = false;      												// 是否已记录上一拍底盘朝向
+    bool  ready_      = false;  													// 是否已用当前姿态初始化
 };
 
 /**
@@ -170,21 +172,21 @@ class BigYaw : public motor::DmMotor<BigYaw, BigYawInput>
 public:
     struct Config
     {
-        motor::MotorConfig motor;            // name / direction / zero_offset / torque_max
-        float lqr_k[2];                      // LQR 增益 K=[角度项, 角速度项]
-        float eso_bandwidth;                 // LESO 带宽 ωo rad/s（<=0 旁路）
-        float eso_b0;                        // 控制增益 1/J_big
-        float speed_thresh  = 0.05f;         // 零速判据 rad/s
-        float deadband      = 0.0f;          // 角度误差死区 rad
-        float freeze_div    = 1.0f;          // 停住时 ESO 降频倍数
-        float notch_hz      = 12.5f;         // 速度反馈陷波中心频率 Hz（<=0 关闭，消 12.5 Hz 耦合共振）
-        float notch_q       = 2.5f;          // 陷波品质因数 Q
-        float omega_lpf_hz  = 40.0f;         // 速度反馈一阶低通截止频率 Hz（<=0 关闭，压 12-bit 量化台阶）
-        float fric_coulomb  = 0.0f;          // 库仑摩擦前馈 N·m
-        float fric_smooth   = 0.5f;          // 摩擦平滑速度尺度 rad/s
-        float ff_vel          = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
-        float ff_acc          = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
-        float ff_react        = 0.0f;          // 小 yaw 反作用力矩前馈系数（0~1，抵消小 yaw 加速反推）
+        motor::MotorConfig motor;            	 // name / direction / zero_offset / torque_max
+        float lqr_k[2];                      	 // LQR 增益 K=[角度项, 角速度项]
+        float eso_bandwidth;                 	 // LESO 带宽 ωo rad/s（<=0 旁路）
+        float eso_b0;                        	 // 控制增益 1/J_big
+        float speed_thresh  	= 0.05f;         // 零速判据 rad/s
+        float deadband      	= 0.0f;          // 角度误差死区 rad
+        float freeze_div    	= 1.0f;          // 停住时 ESO 降频倍数
+        float notch_hz      	= 12.5f;         // 速度反馈陷波中心频率 Hz（<=0 关闭，消 12.5 Hz 耦合共振）
+        float notch_q       	= 2.5f;          // 陷波品质因数 Q
+        float omega_lpf_hz  	= 40.0f;         // 速度反馈一阶低通截止频率 Hz（<=0 关闭，压 12-bit 量化台阶）
+        float fric_coulomb  	= 0.0f;          // 库仑摩擦前馈 N·m
+        float fric_smooth       = 0.5f;          // 摩擦平滑速度尺度 rad/s
+        float ff_vel            = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
+        float ff_acc            = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
+        float ff_react          = 0.0f;          // 小 yaw 反作用力矩前馈系数（0~1，抵消小 yaw 加速反推）
         float target_vel_max    = 8.0f;          // 目标微分角速度限幅 rad/s
         float target_vel_lpf_hz = 25.0f;         // 目标微分角速度低通截止频率 Hz
         float target_acc_max    = 40.0f;         // 目标微分角加速度限幅 rad/s²
@@ -211,14 +213,7 @@ public:
             return 0.0f;
         }
 
-        if (!unwrap_.ready)
-        {
-            unwrap_.prev      = joint.position;
-            unwrap_.unwrapped = joint.position;
-            unwrap_.ready     = true;
-        }
-        unwrap_.unwrapped += Wrap(joint.position - unwrap_.prev);
-        unwrap_.prev       = joint.position;
+        const float unwrapped_pos = unwrap_.Update(joint.position);
 
         float disturbance = 0.0f;
         if (config_.eso_bandwidth > 0.0f)
@@ -232,7 +227,7 @@ public:
             if (std::fabs(joint.omega) >= config_.speed_thresh || ++eso_state_.standstill_div >= config_.freeze_div)
             {
                 eso_state_.standstill_div = 0.0f;
-                disturbance               = eso_.Update(unwrap_.unwrapped, eso_state_.last_torque);
+                disturbance = eso_.Update(unwrapped_pos, eso_state_.last_torque);
             }
             else
             {
@@ -247,26 +242,25 @@ public:
         }
 
         const float omega_filt = FilterOmega(in.big_world_omega, dt);
+        const float ref_vel    = (config_.target_vel_max > 0.0f) ? std::clamp(in.target_vel, -config_.target_vel_max, config_.target_vel_max) : in.target_vel;
 
-        const float ref_vel = (config_.target_vel_max > 0.0f)
-                                  ? std::clamp(in.target_vel, -config_.target_vel_max, config_.target_vel_max)
-                                  : in.target_vel;
         if (!target_vel_.ready)
         {
             target_vel_.prev_vel = ref_vel;
             target_vel_.ready    = true;
         }
+
         const float raw_acc = (dt > 1e-5f) ? (ref_vel - target_vel_.prev_vel) / dt : 0.0f;
-        const float clamped_acc = (config_.target_acc_max > 0.0f)
-                                      ? std::clamp(raw_acc, -config_.target_acc_max, config_.target_acc_max)
-                                      : raw_acc;
+        const float clamped_acc = (config_.target_acc_max > 0.0f) ? std::clamp(raw_acc, -config_.target_acc_max, config_.target_acc_max) : raw_acc;
+
         target_vel_.prev_vel = ref_vel;
         target_vel_.acc_lpf.SetCutoffHz(config_.target_acc_lpf_hz);
+		
         const float target_acc = target_vel_.acc_lpf.Update(clamped_acc, dt);
         const float acc_ff     = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * target_acc / config_.eso_b0) : 0.0f;
 
-        const float ff = config_.ff_vel * ref_vel + acc_ff + config_.ff_react * in.small_joint_torque;
-        const float fric = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
+        const float ff   = config_.ff_vel * ref_vel + acc_ff + config_.ff_react * in.small_joint_torque;
+        const float fric = alg::controller::CoulombViscousFriction(joint.omega, config_.fric_coulomb, config_.fric_smooth);
 
         alg::lqr::Lqr<2, 1>::State state;
         state << error, omega_filt;
@@ -293,9 +287,12 @@ public:
     void OnReset()
     {
         eso_.Reset();
-        unwrap_     = UnwrapState {};
+        unwrap_.Reset();
         eso_state_  = EsoState {};
-        filter_     = OmegaFilterState {};
+        lpf_omega_.SetCutoffHz(config_.omega_lpf_hz);
+        lpf_omega_.Reset(0.0f);
+        lpf_ready_  = false;
+        notch_.Configure(config_.notch_hz, config_.notch_q);
         target_vel_ = TargetVelState {};
     }
 
@@ -307,15 +304,13 @@ private:
         // 一阶低通：压掉 >40 Hz 的 12-bit 电机速度量化台阶
         if (config_.omega_lpf_hz > 0.0f && dt > 0.0f)
         {
-            if (!filter_.lpf_ready)
+            if (!lpf_ready_)
             {
-                filter_.lpf_omega = y;
-                filter_.lpf_ready = true;
+                lpf_omega_.SetCutoffHz(config_.omega_lpf_hz);
+                lpf_omega_.Reset(y);
+                lpf_ready_ = true;
             }
-            const float rc    = 1.0f / (6.283185307179586f * config_.omega_lpf_hz);
-            const float alpha = dt / (rc + dt);
-            filter_.lpf_omega += alpha * (y - filter_.lpf_omega);
-            y = filter_.lpf_omega;
+            y = lpf_omega_.Update(y, dt);
         }
 
         return y;
@@ -324,44 +319,13 @@ private:
     float NotchTorque(float u, float dt)
     {
         // 二阶 Biquad 陷波放在输出力矩出口，避免 Kp/ESO/摩擦前馈继续激励结构共振
-        if (config_.notch_hz > 0.0f && config_.notch_q > 0.0f && dt > 0.0f)
-        {
-            if (!filter_.notch_ready)
-            {
-                const float w0     = 6.283185307179586f * config_.notch_hz * dt;
-                const float alpha  = std::sin(w0) / (2.0f * config_.notch_q);
-                const float cs     = std::cos(w0);
-                const float inv_a0 = 1.0f / (1.0f + alpha);
-                filter_.b0          = inv_a0;
-                filter_.b1          = -2.0f * cs * inv_a0;
-                filter_.b2          = inv_a0;
-                filter_.a1          = filter_.b1;
-                filter_.a2          = (1.0f - alpha) * inv_a0;
-                filter_.z1          = 0.0f;
-                filter_.z2          = 0.0f;
-                filter_.notch_ready = true;
-            }
-
-            const float out = filter_.b0 * u + filter_.z1;
-            filter_.z1      = filter_.b1 * u - filter_.a1 * out + filter_.z2;
-            filter_.z2      = filter_.b2 * u - filter_.a2 * out;
-            return out;
-        }
-
-        return u;
+        return notch_.Update(u, dt);
     }
 
     static float Wrap(float rad)
     {
-        return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(rad)));
+        return static_cast<float>(alg::math::normalize_radian_pm_pi(static_cast<double>(rad)));
     }
-
-    struct UnwrapState
-    {
-        float prev      = 0.0f;    // 上一拍原始角 rad
-        float unwrapped = 0.0f;    // 连续解卷角 rad
-        bool  ready     = false;   // 是否已初始化基准角
-    };
 
     struct EsoState
     {
@@ -370,34 +334,22 @@ private:
         bool  ready          = false;   // ESO 是否已按实测 dt 初始化
     };
 
-    struct OmegaFilterState
-    {
-        float b0          = 1.0f;    // 二阶陷波前向系数 b0
-        float b1          = 0.0f;    // 二阶陷波前向系数 b1
-        float b2          = 0.0f;    // 二阶陷波前向系数 b2
-        float a1          = 0.0f;    // 二阶陷波反馈系数 a1
-        float a2          = 0.0f;    // 二阶陷波反馈系数 a2
-        float z1          = 0.0f;    // 陷波延迟状态 z1
-        float z2          = 0.0f;    // 陷波延迟状态 z2
-        float lpf_omega   = 0.0f;    // 角速度一阶低通状态 rad/s
-        bool  lpf_ready   = false;   // 低通状态是否已初始化
-        bool  notch_ready = false;   // 陷波器是否已按实测 dt 初始化
-    };
-
     struct TargetVelState
     {
-        float                                prev_vel = 0.0f;    // 上一拍参考角速度 rad/s
-        algorithm::filter::FirstOrderLowPass acc_lpf  { 12.0f }; // 参考角加速度低通 rad/s²
-        bool                                 ready    = false;   // 是否已初始化上一拍速度
+        float  prev_vel = 0.0f;    										// 上一拍参考角速度 rad/s
+        bool   ready    = false;   										// 是否已初始化上一拍速度
+        alg::filter::FirstOrderLowPass acc_lpf  { 12.0f }; 	// 参考角加速度低通 rad/s²
     };
 
-    Config                config_ {};          // 静态配置，Init 后不变
-    alg::lqr::Lqr<2, 1>   lqr_ {};             // 反馈增益（离线整定）
-    alg::observer::Eso<3> eso_ {};             // 三阶 LESO：θ / θ̇ / 总扰动
-    UnwrapState           unwrap_     {};      // 多圈解卷状态
-    EsoState              eso_state_  {};      // ESO 运行状态
-    OmegaFilterState      filter_     {};      // 角速度滤波状态（陷波 + 低通）
-    TargetVelState        target_vel_ {};      // 目标角速度前馈状态
+    Config  					   config_ {};          					// 静态配置，Init 后不变
+    alg::lqr::Lqr<2, 1>            lqr_ {};             					// 反馈增益（离线整定）
+    alg::observer::Eso<3>          eso_ {};             					// 三阶 LESO：θ / θ̇ / 总扰动
+    alg::math::AngleUnwrapper      unwrap_     {};      					// 多圈解卷状态
+    EsoState                       eso_state_  {};      					// ESO 运行状态
+    alg::filter::FirstOrderLowPass lpf_omega_  { 0.0f };			// 角速度一阶低通滤波器
+    bool                           lpf_ready_  = false; 					// 角速度低通是否已初始化首帧
+    alg::filter::NotchFilter       notch_      {};      					// 输出力矩二阶陷波滤波器
+    TargetVelState                 target_vel_ {};      					// 目标角速度前馈状态
 };
 
 /**
@@ -421,17 +373,17 @@ class SmallYaw : public motor::DmMotor<SmallYaw, SmallYawInput>
 public:
     struct Config
     {
-        motor::MotorConfig motor;            // name / direction / zero_offset / torque_max
-        float lqr_k[2];                      // LQR 增益 K=[角度项, 角速度项]
-        float eso_bandwidth;                 // LESO 带宽 ωo rad/s（<=0 旁路）
-        float eso_b0;                        // 控制增益 1/J_small
-        float position_min;                  // 关节角下限 rad（零位系）
-        float position_max;                  // 关节角上限 rad（零位系）
-        float speed_thresh  = 0.05f;         // 零速判据 rad/s
-        float deadband      = 0.0f;          // 角度误差死区 rad
-        float freeze_div    = 1.0f;          // 停住时 ESO 降频倍数
-        float fric_coulomb  = 0.0f;          // 零延时库仑摩擦前馈 N·m
-        float fric_smooth   = 0.8f;          // 摩擦平滑速度尺度 rad/s
+        motor::MotorConfig motor;           	 // name / direction / zero_offset / torque_max
+        float lqr_k[2];                     	 // LQR 增益 K=[角度项, 角速度项]
+        float eso_bandwidth;                	 // LESO 带宽 ωo rad/s（<=0 旁路）
+        float eso_b0;                       	 // 控制增益 1/J_small
+        float position_min;                 	 // 关节角下限 rad（零位系）
+        float position_max;                  	 // 关节角上限 rad（零位系）
+        float speed_thresh  	= 0.05f;         // 零速判据 rad/s
+        float deadband      	= 0.0f;          // 角度误差死区 rad
+        float freeze_div    	= 1.0f;          // 停住时 ESO 降频倍数
+        float fric_coulomb  	= 0.0f;          // 零延时库仑摩擦前馈 N·m
+        float fric_smooth   	= 0.8f;          // 摩擦平滑速度尺度 rad/s
         float ff_vel            = 0.0f;          // 目标角速度前馈 N·m/(rad/s)（抵消 kd·ω 跟随滞后）
         float ff_acc            = 1.0f;          // 角加速度前馈比例（乘以 vision_acc / eso_b0 = J·α）
         float target_vel_max    = 8.0f;          // 目标微分角速度限幅 rad/s
@@ -460,14 +412,7 @@ public:
             return 0.0f;
         }
 
-        if (!unwrap_.ready)
-        {
-            unwrap_.prev      = in.world_yaw;
-            unwrap_.unwrapped = in.world_yaw;
-            unwrap_.ready     = true;
-        }
-        unwrap_.unwrapped += Wrap(in.world_yaw - unwrap_.prev);
-        unwrap_.prev       = in.world_yaw;
+        const float unwrapped_yaw = unwrap_.Update(in.world_yaw);
 
         float disturbance = 0.0f;
         if (config_.eso_bandwidth > 0.0f)
@@ -481,7 +426,7 @@ public:
             if (std::fabs(joint.omega) >= config_.speed_thresh || ++eso_state_.standstill_div >= config_.freeze_div)
             {
                 eso_state_.standstill_div = 0.0f;
-                disturbance               = eso_.Update(unwrap_.unwrapped, eso_state_.last_torque);
+                disturbance = eso_.Update(unwrapped_yaw, eso_state_.last_torque);
             }
             else
             {
@@ -526,8 +471,8 @@ public:
         const float vis_acc = (config_.vision_acc_max > 0.0f) ? std::clamp(in.vision_acc, -config_.vision_acc_max, config_.vision_acc_max) : in.vision_acc;
         const float ref_vel = (std::fabs(in.vision_vel) > 1e-4f) ? vis_vel : target_vel_.lpf;
         const float acc_ff  = (config_.eso_b0 > 0.0f) ? (config_.ff_acc * vis_acc / config_.eso_b0) : 0.0f;
-        const float ff      = config_.ff_vel * ref_vel + acc_ff;
-        const float fric   = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
+        const float ff      =  config_.ff_vel * ref_vel + acc_ff;
+        const float fric    = (config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(joint.omega / config_.fric_smooth) : 0.0f;
 
         const float torque = Clamp(lqr_.Calc(state)(0, 0) - disturbance / config_.eso_b0 + ff + fric + in.dither);
 
@@ -557,7 +502,7 @@ public:
     void OnReset()
     {
         eso_.Reset();
-        unwrap_     = UnwrapState {};
+        unwrap_.Reset();
         eso_state_  = EsoState {};
         target_vel_ = TargetVelState {};
     }
@@ -565,36 +510,31 @@ public:
 private:
     static float Wrap(float rad)
     {
-        return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(rad)));
+        return static_cast<float>(alg::math::normalize_radian_pm_pi(static_cast<double>(rad)));
     }
-
-    struct UnwrapState
-    {
-        float prev      = 0.0f;    				// 上一拍原始角 rad
-        float unwrapped = 0.0f;    				// 连续解卷角 rad
-        bool  ready     = false;   				// 是否已初始化基准角
-    };
 
     struct EsoState
     {
-        float last_torque    = 0.0f;    		// 上一拍限幅后实际力矩 N·m
-        float standstill_div = 0.0f;    		// 停住降频计数
-        bool  ready          = false;   		// ESO 是否已按实测 dt 初始化
+        float last_torque    = 0.0f;    			// 上一拍限幅后实际力矩 N·m
+        float standstill_div = 0.0f;    			// 停住降频计数
+        bool  ready          = false;   			// ESO 是否已按实测 dt 初始化
     };
 
     struct TargetVelState
     {
-        float prev  = 0.0f;    					// 上一拍目标角 rad
-        float lpf   = 0.0f;    					// 低通后的目标角速度 rad/s
-        bool  ready = false;   					// 是否已初始化上一拍目标角
+        float prev  = 0.0f;    						// 上一拍目标角 rad
+        float lpf   = 0.0f;    						// 低通后的目标角速度 rad/s
+        bool  ready = false;   						// 是否已初始化上一拍目标角
     };
 
-    Config                config_ {};          	// 静态配置，Init 后不变
-    alg::lqr::Lqr<2, 1>   lqr_ {};             	// 反馈增益（离线整定）
-    alg::observer::Eso<3> eso_ {};             	// 三阶 LESO：θ / θ̇ / 总扰动
-    UnwrapState           unwrap_     {};      	// 多圈解卷状态
-    EsoState              eso_state_  {};      	// ESO 运行状态
-    TargetVelState        target_vel_ {};      	// 目标角速度前馈状态
+    Config                    config_ {};          	// 静态配置，Init 后不变
+
+    alg::lqr::Lqr<2, 1>       lqr_ {};             	// 反馈增益（离线整定）
+    alg::observer::Eso<3>     eso_ {};             	// 三阶 LESO：θ / θ̇ / 总扰动
+    alg::math::AngleUnwrapper unwrap_     {};      	// 多圈解卷状态
+
+    EsoState        eso_state_  {};      			// ESO 运行状态
+    TargetVelState  target_vel_ {};      			// 目标角速度前馈状态
 };
 
 } // namespace modules::gimbal

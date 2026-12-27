@@ -15,7 +15,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace algorithm::filter {
+namespace alg::filter {
 
 /**
  * @brief 圆周率，按标量类型取。
@@ -189,4 +189,4 @@ private:
     static Vector3 world_up()    { return Vector3(Scalar(0), Scalar(0), Scalar(1)); }
 };
 
-} // namespace algorithm::filter
+} // namespace alg::filter

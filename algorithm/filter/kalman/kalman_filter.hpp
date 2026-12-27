@@ -14,7 +14,7 @@
 #include <Eigen/Dense>
 #include <cstddef>
 
-namespace algorithm::filter {
+namespace alg::filter {
 
 /**
 * @brief 线性卡尔曼滤波：状态方程与观测方程都是线性的，按预测/更新两步递推状态估计与协方差
@@ -104,4 +104,4 @@ private:
     MeasureMatrix   r_{MeasureMatrix::Identity()};      // 观测噪声协方差
 };
 
-} // namespace algorithm::filter
+} // namespace alg::filter

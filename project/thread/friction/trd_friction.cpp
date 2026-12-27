@@ -40,8 +40,8 @@ static init::Thread    thread_   {};   // 1 kHz 周期线程
 static Subscriber<Feedback>               feedback_sub_ {pub_};                 // 反馈订阅者（遥控 + 摩擦轮 + 拨弹盘）
 static Subscriber<topic::vision::Command> vision_sub_   {topic::vision::sub_};  // 视觉控制命令订阅者
 
-static bool                                  have_last_tick_ = false;           // 是否已有上一拍时间戳
-static std::chrono::steady_clock::time_point last_tick_ {};                     // 上一拍执行时刻
+static bool have_last_tick_ = false;           											// 是否已有上一拍时间戳
+static std::chrono::steady_clock::time_point last_tick_ {};                     		// 上一拍执行时刻
 
 /**
  * @brief shell 变量镜像（仅满足 REGISTER_SHELL_VAR_NOTIFY 签名，回调内只读 value 形参）

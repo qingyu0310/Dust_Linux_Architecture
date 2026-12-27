@@ -109,7 +109,7 @@ public:
     float OnCompute(const motor::Joint& joint, const PitchDownInput& in, float dt)
     {
         const float reference = curve_.Update(in.target, joint.position, dt);
-        const float error     = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(joint.position - reference)));
+        const float error     = static_cast<float>(alg::math::normalize_radian_pm_pi(static_cast<double>(joint.position - reference)));
 
         const float gravity = config_.gravity_cos * std::cos(joint.position) + config_.gravity_sin * std::sin(joint.position);
 
@@ -136,7 +136,7 @@ public:
 private:
     Config                          config_ {};   // 静态配置，Init 后不变
     alg::pid::Pid                   pid_    {};   // 位置环
-    algorithm::trajectory::Curve    curve_  {};   // 目标平滑
+    alg::trajectory::Curve    curve_  {};   // 目标平滑
 };
 
 } // namespace modules::gimbal

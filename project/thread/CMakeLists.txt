@@ -40,8 +40,10 @@ if(CONFIG_TRD_GIMBAL)
     target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gimbal)
 endif()
 
-target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vision/trd_vision.cpp)
-target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vision)
+if(CONFIG_TRD_VISION)
+    target_sources(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vision/trd_vision.cpp)
+    target_include_directories(dust_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vision)
+endif()
 
 if(CONFIG_TRD_FRICTION)
     target_sources(dust_app PRIVATE

@@ -12,7 +12,7 @@
 
 #include <algorithm>
 
-namespace algorithm::trajectory
+namespace alg::trajectory
 {
 
 /**
@@ -117,4 +117,4 @@ private:
     bool  initialized_  = false;  				// 是否已用当前角起步
 };
 
-} // namespace algorithm::trajectory
+} // namespace alg::trajectory

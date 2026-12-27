@@ -9,6 +9,7 @@
  */
 
 #include "modules/friction/friction.hpp"
+#include "algorithm/controller/feedforward/friction_ff.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -62,17 +63,12 @@ void FrictionManager::Init(const FrictionConfig& cfg)
         pid_cfg.ki = cfg_.wheel.j_eq_kt[i] * cfg_.wheel.loop_wn * cfg_.wheel.loop_wn;
         pid_[i].Init(pid_cfg);
 
-        DUST_LOG_INF("friction%u PI: kp=%.4f ki=%.4f",
-                     static_cast<unsigned>(i),
-                     static_cast<double>(pid_cfg.kp),
-                     static_cast<double>(pid_cfg.ki));
+        DUST_LOG_INF("friction%u PI: kp=%.4f ki=%.4f", static_cast<unsigned>(i), static_cast<double>(pid_cfg.kp), static_cast<double>(pid_cfg.ki));
     }
 
     feeder_.Init(cfg_.feeder);
 
-    const float default_omega = LinearToOmega(cfg_.feeder.default_speed, kMaxFeederSpeed,
-                                              0.5f * cfg_.feeder.diameter_m,
-                                              -kMaxFeederOmega, kMaxFeederOmega);
+    const float default_omega = LinearToOmega(cfg_.feeder.default_speed, kMaxFeederSpeed, 0.5f * cfg_.feeder.diameter_m, -kMaxFeederOmega, kMaxFeederOmega);
     if (default_omega != 0.0f)
     {
         vision_feeder_omega_.store(default_omega, std::memory_order_relaxed);
@@ -102,9 +98,7 @@ void FrictionManager::Reset()
  */
 bool FrictionManager::IsFrictionReady(const topic::friction::Feedback& feedback, float tgt_base) const
 {
-    return (tgt_base >= cfg_.wheel.feeder_ready_min)
-        && (std::fabs(feedback.motor[0].omega) >= kReadyRatio * tgt_base)
-        && (std::fabs(feedback.motor[1].omega) >= kReadyRatio * tgt_base);
+    return (tgt_base >= cfg_.wheel.feeder_ready_min) && (std::fabs(feedback.motor[0].omega) >= kReadyRatio * tgt_base) && (std::fabs(feedback.motor[1].omega) >= kReadyRatio * tgt_base);
 }
 
 /**
@@ -118,23 +112,18 @@ bool FrictionManager::IsShotDrop(const topic::friction::Feedback& feedback, floa
     }
     const float drop_thresh = std::max(kMinShotDropRadS, tgt_base * (cfg_.feeder.shot_drop_pct * 0.01f));
     const float min_wheel   = std::min(std::fabs(feedback.motor[0].omega), std::fabs(feedback.motor[1].omega));
+
     return min_wheel < (tgt_base - drop_thresh);
 }
 
 /**
  * @brief 计算两路摩擦轮输出（PI + 摩擦前馈 + 掉速补推 + 双轮同步）
  */
-void FrictionManager::StepWheels(const topic::friction::Feedback& feedback,
-                                 float tgt_base,
-                                 float dt,
-                                 int16_t (&out_cur)[kWheelSlots])
+void FrictionManager::StepWheels(const topic::friction::Feedback& feedback, float tgt_base, float dt, int16_t (&out_cur)[kWheelSlots])
 {
-    const bool  both_closed = (std::fabs(tgt_base) >= kWheelStopOmega)
-                           && (wheel_override_[0].load(std::memory_order_relaxed) == 0)
-                           && (wheel_override_[1].load(std::memory_order_relaxed) == 0);
-    const float sync_diff   = both_closed
-                            ? (std::fabs(feedback.motor[1].omega) - std::fabs(feedback.motor[0].omega))
-                            : 0.0f;
+    const bool  both_closed = (std::fabs(tgt_base) >= kWheelStopOmega) && (wheel_override_[0].load(std::memory_order_relaxed) == 0) && (wheel_override_[1].load(std::memory_order_relaxed) == 0);
+
+    const float sync_diff   = both_closed ? (std::fabs(feedback.motor[1].omega) - std::fabs(feedback.motor[0].omega)) : 0.0f;
 
     for (uint8_t i = 0; i < kWheelSlots; ++i)
     {
@@ -154,14 +143,19 @@ void FrictionManager::StepWheels(const topic::friction::Feedback& feedback,
         }
 
         const float tgt   = cfg_.wheel.wheel_dir[i] * tgt_base;
+
         const float w_abs = std::fabs(feedback.motor[i].omega);
+
         const float drop  = std::max(0.0f, (tgt_base - w_abs) - cfg_.wheel.boost_deadband);
-        const float ff    = cfg_.wheel.fric_b_kt[i] * tgt
-                          + cfg_.wheel.fric_c_kt[i] * std::tanh(tgt / kWheelTanhRad);
+
+        const float ff    = alg::controller::CoulombViscousFriction(tgt, cfg_.wheel.fric_c_kt[i], kWheelTanhRad, cfg_.wheel.fric_b_kt[i]);
+
         const float boost = cfg_.wheel.wheel_dir[i] * cfg_.wheel.boost_kp * drop;
+
         const float sync  = (i == 0 ? 1.0f : -1.0f) * cfg_.wheel.wheel_dir[i] * cfg_.wheel.sync_kp * sync_diff;
-        const float cur   = std::clamp(pid_[i].Calc(tgt, feedback.motor[i].omega, dt) + ff + boost + sync,
-                                       -cfg_.wheel.current_max_a, cfg_.wheel.current_max_a);
+
+        const float cur   = std::clamp(pid_[i].Calc(tgt, feedback.motor[i].omega, dt) + ff + boost + sync, -cfg_.wheel.current_max_a, cfg_.wheel.current_max_a);
+
         out_cur[i] = static_cast<int16_t>(std::lround(cur * kAmpToRaw));
     }
 }
@@ -169,11 +163,7 @@ void FrictionManager::StepWheels(const topic::friction::Feedback& feedback,
 /**
  * @brief 单拍主流程：失能门禁 → 摩擦轮控制 → 视觉/手动拨弹仲裁 → 调试日志
  */
-void FrictionManager::Tick(const topic::friction::Feedback& feedback,
-                           const topic::vision::Command& vcmd,
-                           bool vision_fresh,
-                           float dt,
-                           topic::friction::Command& out)
+void FrictionManager::Tick(const topic::friction::Feedback& feedback, const topic::vision::Command& vcmd, bool vision_fresh, float dt, topic::friction::Command& out)
 {
     out = topic::friction::Command {};
 
@@ -191,11 +181,10 @@ void FrictionManager::Tick(const topic::friction::Feedback& feedback,
 
     // 视觉接管与手动目标独立仲裁：视觉退出时自然回落到手动目标，互不覆写
     const bool  vision_fire  = friction_ready && vision_fresh && (vcmd.mode == 2);
-    const float feeder_omega = vision_fire
-                             ? vision_feeder_omega_.load(std::memory_order_relaxed)
-                             : manual_feeder_omega_.load(std::memory_order_relaxed);
+    const float feeder_omega = vision_fire ? vision_feeder_omega_.load(std::memory_order_relaxed) : manual_feeder_omega_.load(std::memory_order_relaxed);
 
-    const FeederInput feeder_in {
+    const FeederInput feeder_in 
+	{
         feedback.feeder,
         static_cast<FeederMode>(feeder_mode_.load(std::memory_order_relaxed)),
         feeder_omega,
@@ -223,10 +212,7 @@ void FrictionManager::Tick(const topic::friction::Feedback& feedback,
 
 void FrictionManager::SetFrictionEnabled(bool on)
 {
-    const float omega = on
-                      ? LinearToOmega(cfg_.wheel.default_bullet_speed, kMaxBulletSpeed,
-                                      cfg_.wheel.wheel_radius_m, 0.0f, kMaxWheelOmega)
-                      : 0.0f;
+    const float omega = on ? LinearToOmega(cfg_.wheel.default_bullet_speed, kMaxBulletSpeed,  cfg_.wheel.wheel_radius_m, 0.0f, kMaxWheelOmega) : 0.0f;
     wheel_target_.store(omega, std::memory_order_relaxed);
 }
 
@@ -237,8 +223,7 @@ void FrictionManager::SetWheelOmega(float omega_rad_s)
 
 void FrictionManager::SetBulletSpeed(float speed_m_s)
 {
-    const float omega = LinearToOmega(speed_m_s, kMaxBulletSpeed,
-                                      cfg_.wheel.wheel_radius_m, 0.0f, kMaxWheelOmega);
+    const float omega = LinearToOmega(speed_m_s, kMaxBulletSpeed, cfg_.wheel.wheel_radius_m, 0.0f, kMaxWheelOmega);
     wheel_target_.store(omega, std::memory_order_relaxed);
 }
 
@@ -252,11 +237,7 @@ void FrictionManager::SetWheelOverride(uint8_t slot, int16_t raw)
 
 void FrictionManager::SetFeederEnabled(bool on)
 {
-    const float omega = on
-                      ? LinearToOmega(cfg_.feeder.default_speed, kMaxFeederSpeed,
-                                      0.5f * cfg_.feeder.diameter_m,
-                                      -kMaxFeederOmega, kMaxFeederOmega)
-                      : 0.0f;
+    const float omega = on ? LinearToOmega(cfg_.feeder.default_speed, kMaxFeederSpeed, 0.5f * cfg_.feeder.diameter_m, -kMaxFeederOmega, kMaxFeederOmega) : 0.0f;
     manual_feeder_omega_.store(omega, std::memory_order_relaxed);
 }
 
@@ -267,22 +248,18 @@ void FrictionManager::SetFeederMode(FeederMode mode)
 
 void FrictionManager::SetFeederOmega(float omega_rad_s)
 {
-    manual_feeder_omega_.store(std::clamp(omega_rad_s, -kMaxFeederOmega, kMaxFeederOmega),
-                               std::memory_order_relaxed);
+    manual_feeder_omega_.store(std::clamp(omega_rad_s, -kMaxFeederOmega, kMaxFeederOmega), std::memory_order_relaxed);
 }
 
 void FrictionManager::SetFeederLinearSpeed(float speed_m_s)
 {
-    const float omega = LinearToOmega(speed_m_s, kMaxFeederSpeed,
-                                      0.5f * cfg_.feeder.diameter_m,
-                                      -kMaxFeederOmega, kMaxFeederOmega);
+    const float omega = LinearToOmega(speed_m_s, kMaxFeederSpeed, 0.5f * cfg_.feeder.diameter_m, -kMaxFeederOmega, kMaxFeederOmega);
     manual_feeder_omega_.store(omega, std::memory_order_relaxed);
 }
 
 void FrictionManager::SetFeederTorque(float torque_nm)
 {
-    feeder_torque_.store(std::clamp(torque_nm, -kMaxDirectTorque, kMaxDirectTorque),
-                         std::memory_order_relaxed);
+    feeder_torque_.store(std::clamp(torque_nm, -kMaxDirectTorque, kMaxDirectTorque), std::memory_order_relaxed);
 }
 
 void FrictionManager::SetFeederOverride(int16_t raw)
@@ -292,8 +269,7 @@ void FrictionManager::SetFeederOverride(int16_t raw)
 
 void FrictionManager::SetVisionFeederOmega(float omega_rad_s)
 {
-    vision_feeder_omega_.store(std::clamp(omega_rad_s, -kMaxFeederOmega, kMaxFeederOmega),
-                               std::memory_order_relaxed);
+    vision_feeder_omega_.store(std::clamp(omega_rad_s, -kMaxFeederOmega, kMaxFeederOmega), std::memory_order_relaxed);
 }
 
 void FrictionManager::RequestUnjam()

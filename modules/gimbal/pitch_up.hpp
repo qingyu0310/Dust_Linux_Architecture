@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <Eigen/Dense>
+#include "algorithm/controller/feedforward/friction_ff.hpp"
 #include "algorithm/controller/lqr/lqr.hpp"
 #include "algorithm/filter/low_pass/low_pass_filter.hpp"
 #include "algorithm/math/angle.hpp"
@@ -140,7 +141,7 @@ public:
         const float a_vis = vis_acc_lpf_.Update(std::clamp(in.vision_acc, -50.0f, 50.0f), dt);
         const float target_lead = in.target + std::clamp(config_.ff_lead_s, 0.0f, 0.08f) * v_vis;
 
-        float error = static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(now - target_lead)));
+        float error = static_cast<float>(alg::math::normalize_radian_pm_pi(static_cast<double>(now - target_lead)));
 
         if (std::fabs(error) <= config_.deadband)
         {
@@ -151,7 +152,7 @@ public:
         state << error, omega;
 
         const float gravity = config_.gravity_cos * std::cos(now) + config_.gravity_sin * std::sin(now);
-        const float fric    = ((config_.fric_smooth > 0.0f) ? config_.fric_coulomb * std::tanh(omega / config_.fric_smooth) : 0.0f) + config_.fric_viscous * omega;
+        const float fric    = alg::controller::CoulombViscousFriction(omega, config_.fric_coulomb, config_.fric_smooth, config_.fric_viscous);
         const float ff      = gravity + fric;
 
         const float vel_ff = config_.ff_vel * v_vis;
@@ -206,8 +207,8 @@ private:
     float                 last_disturbance_ = 0.0f;  	// 本拍 ESO 扰动估计（诊断）
     bool                  eso_ready_        = false; 	// ESO 是否已按实测 dt 初始化
     float                 standstill_div_   = 0.0f;  	// 停住时的降频计数
-    algorithm::filter::FirstOrderLowPass vis_vel_lpf_ {12.0f}; // 视觉速度前馈低通（滤除高频耦合噪声）
-    algorithm::filter::FirstOrderLowPass vis_acc_lpf_ {10.0f}; // 视觉加速度前馈低通（切断 6.8/28 Hz 正反馈）
+    alg::filter::FirstOrderLowPass vis_vel_lpf_ {12.0f}; // 视觉速度前馈低通（滤除高频耦合噪声）
+    alg::filter::FirstOrderLowPass vis_acc_lpf_ {10.0f}; // 视觉加速度前馈低通（切断 6.8/28 Hz 正反馈）
 };
 
 } // namespace modules::gimbal

@@ -60,7 +60,7 @@ struct Attitude
     float YawRad() const
     {
         static constexpr float kDegToRad = 0.017453292519943295f;
-        return static_cast<float>(algorithm::math::normalize_radian_pm_pi(static_cast<double>(yaw * kDegToRad)));
+        return static_cast<float>(alg::math::normalize_radian_pm_pi(static_cast<double>(yaw * kDegToRad)));
     }
 };
 

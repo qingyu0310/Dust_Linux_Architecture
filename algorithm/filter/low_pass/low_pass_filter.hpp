@@ -14,7 +14,7 @@
 #include <array>
 #include <cstddef>
 
-namespace algorithm::filter
+namespace alg::filter
 {
 
 /**
@@ -64,4 +64,4 @@ private:
 
 using FirstOrderLowPass = CascadeLowPass<1>;
 
-} // namespace algorithm::filter
+} // namespace alg::filter
