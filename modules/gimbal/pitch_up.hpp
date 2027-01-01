@@ -64,6 +64,7 @@ public:
         float lqr_k[2];                   // LQR 增益 K=[角度项, 角速度项]（离线由 scripts/gimbal_lqr_tune.py 导出）
         float eso_bandwidth;              // LESO 带宽 ωo rad/s（β 由 Eso<3> 内部按二项式 C(3,i)·ωo^i 生成）
         float eso_b0;                     // 控制增益 1/J
+        float eso_leak     = 0.0f;        // LESO 扰动泄漏系数 1/s（>0 为 Leaky ESO）
         float position_min;               // 俯仰角下限 rad
         float position_max;               // 俯仰角上限 rad
         float speed_thresh;               // 零速判据 rad/s：|ω| 低于它视为停住（冻结 ESO）
@@ -118,7 +119,7 @@ public:
         // ESO：dt 在首次调用时按实测值固定（Eso 的 dt 是 Init 参数，之后不再变）
         if (!eso_ready_)
         {
-            eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0);
+            eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0, config_.eso_leak);
             eso_ready_ = true;
         }
 

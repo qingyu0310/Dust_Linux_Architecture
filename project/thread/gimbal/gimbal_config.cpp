@@ -59,6 +59,7 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
 
     yaml_cfg_.Read("big_yaw", "eso_bandwidth", 			cfg.big_yaw.eso_bandwidth);
     yaml_cfg_.Read("big_yaw", "eso_b0", 				cfg.big_yaw.eso_b0);
+    yaml_cfg_.Read("big_yaw", "eso_leak", 				cfg.big_yaw.eso_leak);
     yaml_cfg_.Read("big_yaw", "speed_thresh", 			cfg.big_yaw.speed_thresh);
 
     yaml_cfg_.ReadDegToRad("big_yaw", "deadband_deg", 	cfg.big_yaw.deadband);
@@ -84,9 +85,11 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
 
     yaml_cfg_.Read("small_yaw", "eso_bandwidth", 		cfg.small_yaw.eso_bandwidth);
     yaml_cfg_.Read("small_yaw", "eso_b0", 		 		cfg.small_yaw.eso_b0);
+    yaml_cfg_.Read("small_yaw", "eso_leak", 	 		cfg.small_yaw.eso_leak);
 
     yaml_cfg_.ReadDegToRad("small_yaw", "position_min_deg", cfg.small_yaw.position_min);
     yaml_cfg_.ReadDegToRad("small_yaw", "position_max_deg", cfg.small_yaw.position_max);
+    yaml_cfg_.ReadDegToRad("small_yaw", "lift_zero_deg",    cfg.lift_small_zero);
 
     yaml_cfg_.Read("small_yaw", "speed_thresh", 		cfg.small_yaw.speed_thresh);
 
@@ -109,9 +112,11 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
 
     yaml_cfg_.Read("up_pitch", "eso_bandwidth", 		cfg.pitch_up.eso_bandwidth);
     yaml_cfg_.Read("up_pitch", "eso_b0", 				cfg.pitch_up.eso_b0);
+    yaml_cfg_.Read("up_pitch", "eso_leak", 				cfg.pitch_up.eso_leak);
 
     yaml_cfg_.ReadDegToRad("up_pitch", "position_min_deg", cfg.pitch_up.position_min);
     yaml_cfg_.ReadDegToRad("up_pitch", "position_max_deg", cfg.pitch_up.position_max);
+    yaml_cfg_.ReadDegToRad("up_pitch", "lift_down_deg",    cfg.lift_up_target);
 
     yaml_cfg_.Read("up_pitch", "speed_thresh", 			cfg.pitch_up.speed_thresh);
 
@@ -150,10 +155,11 @@ void LoadConfigFromYaml(GimbalManager::Config& cfg)
     yaml_cfg_.Read("down_pitch", "gravity_cos", 		cfg.pitch_down.gravity_cos);
     yaml_cfg_.Read("down_pitch", "gravity_sin", 		cfg.pitch_down.gravity_sin);
 
-    DUST_LOG_INF("gimbal: loaded %s (zero: big=%.2f, small=%.2f, down=%.2f [%.2f, %.2f] deg)",
+    DUST_LOG_INF("gimbal: loaded %s (zero: big=%.2f, small=%.2f, lift_small=%.2f, down=%.2f [%.2f, %.2f] deg)",
                  kGimbalYamlPath,
                  static_cast<double>(cfg.big_yaw.motor.zero_offset * kRadToDeg),
                  static_cast<double>(cfg.small_yaw.motor.zero_offset * kRadToDeg),
+                 static_cast<double>(cfg.lift_small_zero * kRadToDeg),
                  static_cast<double>(cfg.pitch_down.motor.zero_offset * kRadToDeg),
                  static_cast<double>(cfg.pitch_down.position_min * kRadToDeg),
                  static_cast<double>(cfg.pitch_down.position_max * kRadToDeg));
@@ -170,6 +176,8 @@ void SaveCalibToYaml(const GimbalManager::CalibData& calib)
     yaml_cfg_.Set("down_pitch", "zero_offset_deg",  Round2(calib.down_pitch_zero_deg));
     yaml_cfg_.Set("down_pitch", "position_min_deg", Round2(calib.down_pitch_min_deg));
     yaml_cfg_.Set("down_pitch", "position_max_deg", Round2(calib.down_pitch_max_deg));
+    yaml_cfg_.Set("small_yaw",  "lift_zero_deg",    Round2(calib.lift_small_zero_deg));
+    yaml_cfg_.Set("up_pitch",   "lift_down_deg",    Round2(calib.lift_up_deg));
 
     if (yaml_cfg_.Save(kGimbalYamlPath))
     {

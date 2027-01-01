@@ -28,6 +28,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ -n "${KCONFIG_CONFIG}" && "${KCONFIG_CONFIG}" != /* ]]; then
+    KCONFIG_CONFIG="$(pwd)/${KCONFIG_CONFIG}"
+fi
+
+cd "${ROOT}"
+
 if [[ "${CLEAN}" -eq 1 ]]; then
     rm -rf "${BUILD_DIR}"
 fi

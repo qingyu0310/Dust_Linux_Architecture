@@ -56,7 +56,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="发弹延迟只读监测（不操控任何电机，持续至 Ctrl-C）")
     ap.add_argument("--tgt-omega", type=float, default=500.0, help="摩擦轮参考角速度 (rad/s)，默认 500.0 (15m/s)")
     ap.add_argument("--drop-pct", type=float, default=3.0, help="出弹掉速判定阈值 (%%)，默认 3.0%%")
-    ap.add_argument("--jam-cur", type=float, default=1.39, help="堵转电流判定阈值 (A)，默认 1.39 (0.5*0.50/0.18)")
+    ap.add_argument("--jam-cur", type=float, default=2.0, help="堵转电流判定阈值 (A)，默认 2.0")
+    ap.add_argument("--jam-ms", type=int, default=150, help="堵转持续判定时间 (ms)，默认 150")
     ap.add_argument("--idle-ms", type=int, default=300, help="拨弹盘连续静止多少 ms 结束一轮统计，默认 300")
     ap.add_argument("-p", "--sock", default="/tmp/dust.sock", help="IPC 套接字路径")
     ap.add_argument("-l", "--log", default="/tmp/dust.log", help="日志文件路径")
@@ -98,9 +99,11 @@ def main() -> int:
     min_w_both = args.tgt_omega
     ok_cnt = 0
 
-    # 堵转 / 退弹状态
+    # 堵转 / 退弹状态（带去抖，避免把瞬时撞弹反弹计入）
     in_jam = False
+    jam_cnt = 0
     in_unjam = False
+    unjam_cnt = 0
 
     rounds: list[dict[str, object]] = []
 
@@ -180,7 +183,9 @@ def main() -> int:
                         burst_max_cf = abs(cf)
                         in_drop = False
                         in_jam = False
+                        jam_cnt = 0
                         in_unjam = False
+                        unjam_cnt = 0
                         print(f">>> [轮次 #{burst_idx} 开始 @ {t_ms/1000.0:6.2f}s] 拨弹盘启动 (wf={wf:+.2f}, cf={cf:+.2f})")
                     continue
 
@@ -215,21 +220,27 @@ def main() -> int:
                     else:
                         ok_cnt = 0
 
-                # 堵转 / 退弹检测
+                # 堵转 / 退弹检测（与上位机 feeder 150ms 去抖一致）
                 jam_clear_cur = 0.7 * args.jam_cur
                 if abs(wf) < 1.2 and abs(cf) >= args.jam_cur:
-                    if not in_jam:
+                    jam_cnt += 1
+                    if jam_cnt >= args.jam_ms and not in_jam:
                         in_jam = True
                         burst_jams += 1
-                elif abs(wf) >= 2.0 or abs(cf) < jam_clear_cur:
-                    in_jam = False
+                else:
+                    jam_cnt = 0
+                    if abs(wf) >= 2.0 or abs(cf) < jam_clear_cur:
+                        in_jam = False
 
                 if wf <= -0.5:
-                    if not in_unjam:
+                    unjam_cnt += 1
+                    if unjam_cnt >= 15 and not in_unjam:
                         in_unjam = True
                         burst_unjams += 1
-                elif wf >= 0.0:
-                    in_unjam = False
+                else:
+                    unjam_cnt = 0
+                    if wf >= 0.0:
+                        in_unjam = False
 
                 if idle_cnt >= args.idle_ms:
                     finish_burst(t_ms - args.idle_ms)

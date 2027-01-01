@@ -44,6 +44,8 @@ public:
         float target_small_yaw = 0.0f;   // 默认目标 rad
         float target_up        = 0.0f;   // 默认目标 rad
         float target_down      = 0.0f;   // 默认目标 rad
+        float lift_small_zero  = 0.0f;   // 抬升/下降时小 yaw 目标停靠角 rad（避干涉用，不改小 yaw 零偏）
+        float lift_up_target   = 0.0f;   // 下降（过隧道）时上 pitch 目标 IMU 角 rad
     };
 
     /**
@@ -57,6 +59,7 @@ public:
         static constexpr uint8_t LiftDown       = 3;     // 下降（下 pitch → 0°，需小 yaw 在零位）
         static constexpr uint8_t BigYawZero     = 4;     // 将当前大 yaw 电机角设为零点并回空闲
         static constexpr uint8_t UpPitchZero    = 5;     // 将当前上 pitch 电机角设为零点并回空闲
+        static constexpr uint8_t LiftSmallZero  = 6;     // 将当前小 yaw 关节角设为抬升/下降停靠零点并回空闲
 
         static constexpr uint8_t DownPitchCalib = 252;   // 下 pitch 碰限位标定（最低=0°）
         static constexpr uint8_t SoloBigYaw     = 253;   // 锁小 yaw 单测大 yaw（辨识用）
@@ -75,6 +78,8 @@ public:
         float down_pitch_zero_deg = 0.0f;    // 下 pitch 零位 deg
         float down_pitch_min_deg  = 0.0f;    // 下 pitch 下限 deg
         float down_pitch_max_deg  = 64.0f;   // 下 pitch 上限 deg
+        float lift_small_zero_deg = 0.0f;    // 抬升/下降时小 yaw 停靠角 deg
+        float lift_up_deg         = 0.0f;    // 下降（过隧道）时上 pitch 目标 IMU 角 deg
     };
 
     /**
@@ -140,6 +145,16 @@ public:
     void SetSmallYawFeedforward(float ff_vel, float ff_acc);
 
     /**
+     * @brief 设置抬升/下降时小 yaw 目标停靠角（rad，线程安全，触发落盘）
+     */
+    void SetLiftSmallZero(float rad);
+
+    /**
+     * @brief 设置下降（过隧道）时上 pitch 目标 IMU 角（rad，线程安全，触发落盘）
+     */
+    void SetLiftUpTarget(float rad);
+
+    /**
      * @brief 单拍：门禁 → 一次性请求 → 任务分发 → 保护 → 日志（不发布、不阻塞）
      * @param feedback 本拍云台反馈
      * @param attitude 本拍姿态解算结果（新鲜度由调用方判断）
@@ -195,6 +210,7 @@ private:
     void ResetAll();
     void ConsumeBigYawZeroRequest(const topic::gimbal::Feedback& feedback);
     void ConsumeUpPitchZeroRequest(const topic::gimbal::Feedback& feedback);
+    void ConsumeLiftSmallZeroRequest(const topic::gimbal::Feedback& feedback);
     bool CleanupInactiveModes(uint8_t shell_cmd);
     void FinishCalibCommand(uint8_t expected_cmd, bool reset_coop, bool calib_dirty, bool reset_down_target);
     void LogTickDebug(const TickContext& ctx, const Output& out) const;
@@ -217,9 +233,11 @@ private:
     uint8_t     shell_cmd_            = 0;       	// 当前命令（见 Cmd）
     uint8_t     lift_cmd_             = 1;       	// 1=抬升（45°） 0=下降（0°）
     bool        calib_dirty_          = false;   	// 标定参数已更新，等待线程落盘 YAML
-    bool        pending_big_yaw_zero_  = false;   	// 大 yaw 设零单次请求标志（可在 SA 未开时执行）
-    bool        pending_up_pitch_zero_ = false;   	// 上 pitch 设零单次请求标志（可在 SA 未开/失能时执行）
+    bool        pending_big_yaw_zero_     = false;   	// 大 yaw 设零单次请求标志（可在 SA 未开时执行）
+    bool        pending_up_pitch_zero_    = false;   	// 上 pitch 设零单次请求标志（可在 SA 未开/失能时执行）
+    bool        pending_lift_small_zero_  = false;   	// 抬升/下降小 yaw 停靠角设零单次请求标志
     AxisTargets       target_               {};
+    float             lift_up_target_       = 0.0f;   // 下降（过隧道）时上 pitch 目标 IMU 角 rad
     AxisDithers       dither_               {};
     VisionFeedforward vision_ff_            {};
     float             chassis_omega_        = 0.0f;

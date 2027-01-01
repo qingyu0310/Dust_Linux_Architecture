@@ -81,8 +81,9 @@ public:
         float small_joint     = 0.0f;    // 小 yaw 关节角 rad
         float down_pitch      = 0.0f;    // 下 pitch 关节角 rad
         float dt              = 0.0f;    // 周期 s
-        bool  lock_small_zero = false;   // 是否强制锁小 yaw 回零
+        bool  lock_small_zero = false;   // 是否强制锁小 yaw 到停靠角
         float chassis_omega   = 0.0f;    // 底盘编码器实测自转角速度 rad/s（前馈抵消底盘旋转）
+        float small_park      = 0.0f;    // 抬升/下降锁小 yaw 时的目标关节角 rad（避干涉用）
     };
 
     /**
@@ -115,14 +116,16 @@ public:
 
         const float body_ref = Wrap(world_ref_ - base);
 
-        // 小 yaw 软限随下 pitch 角度线性变化：0° → 0°，≥45° → ±30°；抬升/下降未到位时强制锁 0°
+        // 小 yaw 软限随下 pitch 角度线性变化：0° → 0°，≥45° → ±30°；抬升/下降未到位时强制锁到 small_park
         const float limit_scale = in.lock_small_zero ? 0.0f : std::clamp(in.down_pitch / kDownPitchFullRad, 0.0f, 1.0f);
         const float soft_limit  = kSmallSoftLimitRad * limit_scale;
 
         // 目标需求给到小轴；超出当前动态软限的部分推给大轴参考
         // const float pre_big_ref     = Wrap(big_ref_ - ff_delta_base - comp_slip);
         const float small_required  = Wrap(body_ref - big_ref_);
-        const float small_allocated = std::clamp(small_required, -soft_limit, soft_limit);
+        const float small_allocated = in.lock_small_zero
+                                          ? std::clamp(in.small_park, -kSmallSoftLimitRad, kSmallSoftLimitRad)
+                                          : std::clamp(small_required, -soft_limit, soft_limit);
         const float excess          = small_required - small_allocated;
         // const float big_step        = -ff_delta_base - comp_slip + excess;
 
@@ -176,6 +179,7 @@ public:
         float lqr_k[2];                      	 // LQR 增益 K=[角度项, 角速度项]
         float eso_bandwidth;                 	 // LESO 带宽 ωo rad/s（<=0 旁路）
         float eso_b0;                        	 // 控制增益 1/J_big
+        float eso_leak      	= 0.0f;          // LESO 扰动泄漏系数 1/s（>0 为 Leaky ESO）
         float speed_thresh  	= 0.05f;         // 零速判据 rad/s
         float deadband      	= 0.0f;          // 角度误差死区 rad
         float freeze_div    	= 1.0f;          // 停住时 ESO 降频倍数
@@ -220,7 +224,7 @@ public:
         {
             if (!eso_state_.ready)
             {
-                eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0);
+                eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0, config_.eso_leak);
                 eso_state_.ready = true;
             }
 
@@ -377,6 +381,7 @@ public:
         float lqr_k[2];                     	 // LQR 增益 K=[角度项, 角速度项]
         float eso_bandwidth;                	 // LESO 带宽 ωo rad/s（<=0 旁路）
         float eso_b0;                       	 // 控制增益 1/J_small
+        float eso_leak      	= 0.0f;          // LESO 扰动泄漏系数 1/s（>0 为 Leaky ESO）
         float position_min;                 	 // 关节角下限 rad（零位系）
         float position_max;                  	 // 关节角上限 rad（零位系）
         float speed_thresh  	= 0.05f;         // 零速判据 rad/s
@@ -419,7 +424,7 @@ public:
         {
             if (!eso_state_.ready)
             {
-                eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0);
+                eso_.Init(config_.eso_bandwidth, dt, config_.eso_b0, config_.eso_leak);
                 eso_state_.ready = true;
             }
 

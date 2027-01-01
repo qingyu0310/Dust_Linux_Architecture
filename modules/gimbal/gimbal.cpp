@@ -23,6 +23,11 @@ bool GimbalManager::Init(const Config& config)
     small_yaw_.Init(config.small_yaw);
     pitch_up_.Init(config.pitch_up);
     pitch_down_.Init(config.pitch_down);
+    coop_task_.SetLiftSmallZero(std::clamp(config.lift_small_zero, -30.0f * kDegToRad, 30.0f * kDegToRad));
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        lift_up_target_ = std::clamp(config.lift_up_target, config.pitch_up.position_min, config.pitch_up.position_max);
+    }
 
     {
         std::lock_guard<std::mutex> lock(control_mutex_);
@@ -49,6 +54,10 @@ void GimbalManager::SetShellCmd(uint8_t cmd)
     {
         lift_cmd_    = (cmd == Cmd::LiftUp) ? 1 : 0;
         target_.down = (lift_cmd_ != 0) ? (45.0f * kDegToRad) : 0.0f;
+        if (lift_cmd_ == 0)
+        {
+            target_.up = lift_up_target_;
+        }
         coop_task_.ClearLiftHold();
         shell_cmd_   = Cmd::Normal;
         return;
@@ -65,6 +74,13 @@ void GimbalManager::SetShellCmd(uint8_t cmd)
     {
         pending_up_pitch_zero_ = true;
         shell_cmd_             = Cmd::Normal;
+        return;
+    }
+
+    if (cmd == Cmd::LiftSmallZero)
+    {
+        pending_lift_small_zero_ = true;
+        shell_cmd_               = Cmd::Normal;
         return;
     }
 
@@ -237,6 +253,69 @@ void GimbalManager::ConsumeUpPitchZeroRequest(const topic::gimbal::Feedback& fee
                  static_cast<double>(old_zero * kRadToDeg));
 }
 
+void GimbalManager::SetLiftSmallZero(float rad)
+{
+    const float clamped = std::clamp(rad, -30.0f * kDegToRad, 30.0f * kDegToRad);
+    float old_val = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        old_val = coop_task_.LiftSmallZero();
+        coop_task_.SetLiftSmallZero(clamped);
+        calib_dirty_ = true;
+    }
+    coop_task_.ClearLiftHold();
+
+    DUST_LOG_INF("lift_small_yaw zero set: %.2f deg (old=%.2f deg)",
+                 static_cast<double>(clamped * kRadToDeg),
+                 static_cast<double>(old_val * kRadToDeg));
+}
+
+void GimbalManager::SetLiftUpTarget(float rad)
+{
+    const float clamped = std::clamp(rad, -20.0f * kDegToRad, 20.0f * kDegToRad);
+    float old_val = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        old_val         = lift_up_target_;
+        lift_up_target_ = clamped;
+        if (lift_cmd_ == 0)
+        {
+            target_.up = clamped;
+        }
+        calib_dirty_ = true;
+    }
+
+    DUST_LOG_INF("lift_up target set: %.2f deg (old=%.2f deg)",
+                 static_cast<double>(clamped * kRadToDeg),
+                 static_cast<double>(old_val * kRadToDeg));
+}
+
+void GimbalManager::ConsumeLiftSmallZeroRequest(const topic::gimbal::Feedback& feedback)
+{
+    bool do_zero = false;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (pending_lift_small_zero_)
+        {
+            pending_lift_small_zero_ = false;
+            do_zero                  = true;
+        }
+    }
+    if (!do_zero)
+    {
+        return;
+    }
+
+    const motor::Feedback small_raw = ToMotor(feedback.motor[static_cast<uint8_t>(Slot::SmallYaw)]);
+    if (!std::isfinite(small_raw.position))
+    {
+        return;
+    }
+
+    const float joint_pos = small_yaw_.ToJoint(small_raw).position;
+    SetLiftSmallZero(joint_pos);
+}
+
 bool GimbalManager::CleanupInactiveModes(uint8_t shell_cmd)
 {
     bool mode_exited = false;
@@ -333,6 +412,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
 
     ConsumeBigYawZeroRequest(feedback);
     ConsumeUpPitchZeroRequest(feedback);
+    ConsumeLiftSmallZeroRequest(feedback);
 
     uint8_t           shell_cmd = 0;
     uint8_t           lift_cmd  = 1;
@@ -398,7 +478,7 @@ void GimbalManager::Tick(const topic::gimbal::Feedback& feedback, const topic::i
         }
         case Cmd::DownPitchCalib:
         {
-            const auto res = down_calib_.Step(ctx, axes_, out);
+            const auto res = down_calib_.Step(ctx, axes_, out, coop_task_.LiftSmallZero());
             if (res.calib_dirty)
             {
                 calib_dirty_ = true;
@@ -470,12 +550,14 @@ void GimbalManager::ResetAll()
 GimbalManager::CalibData GimbalManager::GetCalib() const
 {
     return CalibData {
-        big_yaw_.ZeroOffset()    * kRadToDeg,
-        small_yaw_.ZeroOffset()  * kRadToDeg,
-        pitch_up_.ZeroOffset()   * kRadToDeg,
-        pitch_down_.ZeroOffset() * kRadToDeg,
+        big_yaw_.ZeroOffset()     * kRadToDeg,
+        small_yaw_.ZeroOffset()   * kRadToDeg,
+        pitch_up_.ZeroOffset()    * kRadToDeg,
+        pitch_down_.ZeroOffset()  * kRadToDeg,
         pitch_down_.MinPosition() * kRadToDeg,
         pitch_down_.MaxPosition() * kRadToDeg,
+        coop_task_.LiftSmallZero() * kRadToDeg,
+        lift_up_target_ * kRadToDeg,
     };
 }
 

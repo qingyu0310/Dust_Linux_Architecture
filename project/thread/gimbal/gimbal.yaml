@@ -2,16 +2,17 @@ big_yaw:
   direction: -1.0
   zero_offset_deg: -100.709999
   torque_max: 7.0
-  lqr_k: [22.00, 1.85]
-  eso_bandwidth: 6.5
+  lqr_k: [28.00, 2.25]
+  eso_bandwidth: 3.5
   eso_b0: 9.23
+  eso_leak: 1.5
   speed_thresh: 0.0
   deadband_deg: 0.0
   freeze_div: 1.0
   notch_hz: 31.1
   notch_q: 1.0
   omega_lpf_hz: 30.0
-  fric_coulomb: 0.47
+  fric_coulomb: 0.18
   fric_smooth: 0.50
   ff_vel: 1.35
   ff_acc: 0.0
@@ -27,8 +28,10 @@ small_yaw:
   lqr_k: [8.00, 0.60]
   eso_bandwidth: 2.5
   eso_b0: 54.127
+  eso_leak: 1.5
   position_min_deg: -45.0
   position_max_deg: 45.0
+  lift_zero_deg: -13.2999992
   speed_thresh: 0.0
   deadband_deg: 0.0
   freeze_div: 1.0
@@ -47,8 +50,10 @@ up_pitch:
   lqr_k: [10.00, 0.70]
   eso_bandwidth: 2.0
   eso_b0: 56.73
+  eso_leak: 1.5
   position_min_deg: -20.0
   position_max_deg: 20.0
+  lift_down_deg: 0
   speed_thresh: 0.0
   deadband_deg: 0.0
   freeze_div: 1.0
@@ -64,9 +69,9 @@ down_pitch:
   direction: -1.0
   zero_offset_deg: -67.3799973
   torque_max: 27.0
-  kp: 46.0
-  ki: 45.0
-  kd: 6.2
+  kp: 52.0
+  ki: 12.0
+  kd: 6.8
   i_max: 2.5
   i_separate_deg: 4.0
   position_min_deg: 0

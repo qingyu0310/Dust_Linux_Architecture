@@ -65,15 +65,17 @@ public:
 
     /**
      * @brief（重新）配置观测器：按带宽算增益并清零状态
-     * @param wo  观测器带宽 ωo (rad/s)
-     * @param dt  采样周期 (s)
-     * @param b0  控制增益
+     * @param wo    观测器带宽 ωo (rad/s)
+     * @param dt    采样周期 (s)
+     * @param b0    控制增益
+     * @param leak  总扰动通道泄漏系数 (1/s)，0=标准纯积分 LESO；>0=Leaky ESO（防静摩擦无限爬坡极限环）
      */
-    void Init(float wo, float dt, float b0 = 0.0f)
+    void Init(float wo, float dt, float b0 = 0.0f, float leak = 0.0f)
     {
-        wo_ = wo;
-        dt_ = dt;
-        b0_ = b0;
+        wo_   = wo;
+        dt_   = dt;
+        b0_   = b0;
+        leak_ = (leak > 0.0f) ? leak : 0.0f;
 
         // β_i = C(kN, i)·ωo^i（i = 1..kN），把 (A − L·C) 的极点全配到 −ωo
         float woPow = 1.0f;
@@ -99,8 +101,8 @@ public:
         for (uint8_t i = 0; i + 1 < kN; i++) {
             dz[i] = z_[i + 1] - beta_[i] * e;
         }
-        dz[kN - 2] += b0_ * u;                      // 控制量注入 y^(kN-2) 通道
-        dz[kN - 1]  = -beta_[kN - 1] * e;           // 总扰动通道
+        dz[kN - 2] += b0_ * u;                                   // 控制量注入 y^(kN-2) 通道
+        dz[kN - 1]  = -beta_[kN - 1] * e - leak_ * z_[kN - 1];   // 总扰动通道（leak_>0 时为 Leaky ESO）
 
         for (uint8_t i = 0; i < kN; i++) {
             z_[i] += dt_ * dz[i];
@@ -134,6 +136,12 @@ public:
     void SetB0(float b0) { b0_ = b0; }
 
     /**
+     * @brief 运行时修改总扰动通道泄漏系数 (1/s)
+     * @param leak  >=0，0 表示标准纯积分 LESO
+     */
+    void SetLeak(float leak) { leak_ = (leak > 0.0f) ? leak : 0.0f; }
+
+    /**
      * @brief 清零全部状态（保留带宽/周期/b0 配置）
      * 
      */
@@ -143,9 +151,10 @@ public:
     }
 
 private:
-    float wo_ = 0.0f;                   // 观测器带宽 ωo (rad/s)
-    float dt_ = 0.0f;                   // 采样周期 (s)
-    float b0_ = 0.0f;                   // 控制增益
+    float wo_   = 0.0f;                 // 观测器带宽 ωo (rad/s)
+    float dt_   = 0.0f;                 // 采样周期 (s)
+    float b0_   = 0.0f;                 // 控制增益
+    float leak_ = 0.0f;                 // 总扰动通道泄漏系数 (1/s)，0=纯积分
 
     float z_[kN]    {};                 // 状态 z1..z_kN（末位为总扰动估计）
     float beta_[kN] {};                 // 观测器增益 β1..β_kN（带宽参数化）

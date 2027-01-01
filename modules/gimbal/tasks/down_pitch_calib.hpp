@@ -34,8 +34,9 @@ public:
 
     /**
      * @brief 执行一拍下 pitch 标定
+     * @param small_park 标定期间小 yaw 停靠角 rad（避机械干涉用）
      */
-    StepResult Step(const TickContext& ctx, GimbalAxes& axes, TickOutput& out);
+    StepResult Step(const TickContext& ctx, GimbalAxes& axes, TickOutput& out, float small_park = 0.0f);
 
     /**
      * @brief 非标定模式时清理激活状态

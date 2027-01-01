@@ -17,6 +17,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${ROOT}"
 APP="${ROOT}/project/build/project/dust_app"
 FW_REPO="${DUST_FW_REPO:-HNUST-Dust/Dust_Sentinel_Robot_2027}"
 FW_DIR="${ROOT}/firmware"

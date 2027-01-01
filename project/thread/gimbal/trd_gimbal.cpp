@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include "Init_entry.hpp"
@@ -21,6 +22,7 @@
 #include "log.hpp"
 #include "thread.hpp"
 #include "topic/channel.hpp"
+#include "topic/friction/friction.hpp"
 #include "topic/vision/vision.hpp"
 #include "trd_gimbal.hpp"
 #include "var.hpp"
@@ -35,10 +37,11 @@ using modules::gimbal::GimbalManager;
 static GimbalManager gimbal_ {};   // 云台总合管理类（纯计算）
 static init::Thread  thread_ {};   // 周期线程
 
-static topic::Subscriber<topic::gimbal::Feedback> feedback_sub_ {topic::gimbal::pub_};   // 云台反馈
-static topic::Subscriber<topic::imu::Attitude>    attitude_sub_ {topic::imu::sub_};      // 姿态解算
-static topic::Subscriber<topic::vision::Command>  vision_sub_   {topic::vision::sub_};   // 视觉/shell 接管命令
-static uint32_t                                   last_vision_seq_ = 0;
+static topic::Subscriber<topic::gimbal::Feedback>  feedback_sub_ {topic::gimbal::pub_};     // 云台反馈
+static topic::Subscriber<topic::imu::Attitude>     attitude_sub_ {topic::imu::sub_};        // 姿态解算
+static topic::Subscriber<topic::vision::Command>   vision_sub_   {topic::vision::sub_};     // 视觉/shell 接管命令
+static topic::Subscriber<topic::friction::Feedback> friction_sub_ {topic::friction::pub_};  // 摩擦轮/拨弹反馈（统一诊断日志用）
+static uint32_t                                    last_vision_seq_ = 0;
 
 constexpr float kBigYawTargetDeg      = 0.0f;    				// 大 yaw 初始目标（度）
 constexpr float kSmallYawTargetDeg    = 0.0f;    				// 小 yaw 初始目标（度）
@@ -57,6 +60,8 @@ static float    up_ff_acc_            = 0.85f;                  // 上 pitch 视
 static float    up_ff_lead_ms_        = 0.0f;                   // 上 pitch 视觉速度超前滞后抵消 ms（shell 可调）
 static float    sm_ff_vel_            = 0.70f;                  // 小 yaw 视觉速度前馈系数（shell 可调）
 static float    sm_ff_acc_            = 1.00f;                  // 小 yaw 视觉加速度前馈系数（shell 可调）
+static float    lift_small_zero_deg_  = 0.0f;                   // 抬升/下降时小 yaw 停靠角（度，shell 可调）
+static float    lift_up_deg_          = 0.0f;                   // 下降（过隧道）时上 pitch 目标 IMU 角（度，shell 可调）
 
 static uint8_t  retry_slot_ = 0;                          		// 触发 Retry 的槽
 
@@ -67,8 +72,10 @@ static std::mutex var_mutex_;
 static bool       have_last_tick_ = false;                  	// 是否已有上一拍
 static std::chrono::steady_clock::time_point last_tick_ {}; 	// 上一拍时刻
 
-static topic::gimbal::Feedback feedback_cache_ {};          	// 最新一帧云台反馈
-static topic::imu::Attitude    attitude_cache_ {};          	// 最新一帧姿态（新鲜度由本线程判断）
+static topic::gimbal::Feedback   feedback_cache_ {};        	// 最新一帧云台反馈
+static topic::imu::Attitude      attitude_cache_ {};        	// 最新一帧姿态（新鲜度由本线程判断）
+static topic::friction::Feedback friction_cache_ {};        	// 最新一帧摩擦轮/拨弹反馈
+static topic::vision::Command    vision_cache_   {};        	// 最新一帧视觉命令
 
 /**
  * @brief 发布四槽力矩 + 统一命令状态
@@ -139,29 +146,43 @@ static init::Thread::TaskResult Task(void* context)
         attitude_cache_ = attitude;   // 新鲜度在这里判断，管理类只拿最新一帧
     }
 
-    topic::vision::Command vcmd {};
-    if (vision_sub_.TakeLatest(vcmd) == topic::Take::Ok && vcmd.mode != 0)
+    topic::friction::Feedback fric_fb {};
+    if (friction_sub_.TakeLatest(fric_fb) == topic::Take::Ok)
     {
-        gimbal_.SetVisionFeedforward(modules::gimbal::VisionFeedforward{
-            vcmd.yaw_vel,
-            vcmd.yaw_acc,
-            vcmd.pitch_vel,
-            vcmd.pitch_acc,
-        });
+        friction_cache_ = fric_fb;
+    }
 
-        if (vcmd.seq != last_vision_seq_)
+    topic::vision::Command vcmd {};
+    if (vision_sub_.TakeLatest(vcmd) == topic::Take::Ok)
+    {
+        vision_cache_ = vcmd;
+        if (vcmd.mode != 0)
         {
-            last_vision_seq_ = vcmd.seq;
+            gimbal_.SetVisionFeedforward(modules::gimbal::VisionFeedforward{
+                vcmd.yaw_vel,
+                vcmd.yaw_acc,
+                vcmd.pitch_vel,
+                vcmd.pitch_acc,
+            });
 
-            const float new_yaw = attitude_cache_.YawRad() + vcmd.yaw;
-            const float new_up  = attitude_cache_.pitch * kDegToRad + vcmd.pitch;
+            if (vcmd.seq != last_vision_seq_)
+            {
+                last_vision_seq_ = vcmd.seq;
 
-            gimbal_.SetTarget(Slot::BigYaw, new_yaw);
-            gimbal_.SetTarget(Slot::UpPitch, new_up);
+                const float new_yaw = attitude_cache_.YawRad() + vcmd.yaw;
+                const float new_up  = attitude_cache_.pitch * kDegToRad + vcmd.pitch;
 
-            std::lock_guard<std::mutex> lock(var_mutex_);
-            target_big_yaw_deg_ = new_yaw / kDegToRad;
-            target_up_deg_      = new_up / kDegToRad;
+                gimbal_.SetTarget(Slot::BigYaw, new_yaw);
+                gimbal_.SetTarget(Slot::UpPitch, new_up);
+
+                std::lock_guard<std::mutex> lock(var_mutex_);
+                target_big_yaw_deg_ = new_yaw / kDegToRad;
+                target_up_deg_      = new_up / kDegToRad;
+            }
+        }
+        else
+        {
+            gimbal_.SetVisionFeedforward(modules::gimbal::VisionFeedforward{});
         }
     }
     else
@@ -186,10 +207,67 @@ static init::Thread::TaskResult Task(void* context)
 
     if (gimbal_.ConsumeCalibDirty())
     {
-        SaveCalibToYaml(gimbal_.GetCalib());
+        const auto calib = gimbal_.GetCalib();
+        SaveCalibToYaml(calib);
+        std::lock_guard<std::mutex> lock(var_mutex_);
+        lift_small_zero_deg_ = calib.lift_small_zero_deg;
+        lift_up_deg_         = calib.lift_up_deg;
     }
 
     Publish(out);
+
+    {
+        const uint8_t b = static_cast<uint8_t>(Slot::BigYaw);
+        const uint8_t s = static_cast<uint8_t>(Slot::SmallYaw);
+        const uint8_t u = static_cast<uint8_t>(Slot::UpPitch);
+        const uint8_t d = static_cast<uint8_t>(Slot::DownPitch);
+        const float an = std::sqrt(attitude_cache_.accel[0] * attitude_cache_.accel[0] +
+                                   attitude_cache_.accel[1] * attitude_cache_.accel[1] +
+                                   attitude_cache_.accel[2] * attitude_cache_.accel[2]);
+        float tgt_u = 0.0f;
+        float tgt_d = 0.0f;
+        {
+            std::lock_guard<std::mutex> lock(var_mutex_);
+            tgt_u = target_up_deg_;
+            tgt_d = target_down_deg_;
+        }
+        DUST_LOG_DBG("spread_diag",
+                     "dt=%.3f bj=%.2f bw=%.3f bt=%.2f sj=%.2f sw=%.3f st=%.2f "
+                     "ut=%.2f up=%.2f um=%.2f uw=%.3f utau=%.2f uto=%.2f "
+                     "dtgt=%.2f dp=%.2f dw=%.3f dtau=%.2f "
+                     "iy=%.2f ir=%.2f an=%.2f "
+                     "fw=%.1f/%.1f/%.1f fc=%.2f/%.2f/%.2f "
+                     "vm=%u vy=%.3f vp=%.3f",
+                     static_cast<double>(dt),
+                     static_cast<double>(feedback_cache_.motor[b].position * kRadToDeg),
+                     static_cast<double>(feedback_cache_.motor[b].omega),
+                     static_cast<double>(out.torque[b]),
+                     static_cast<double>(feedback_cache_.motor[s].position * kRadToDeg),
+                     static_cast<double>(feedback_cache_.motor[s].omega),
+                     static_cast<double>(out.torque[s]),
+                     static_cast<double>(tgt_u),
+                     static_cast<double>(attitude_cache_.pitch),
+                     static_cast<double>(feedback_cache_.motor[u].position * kRadToDeg),
+                     static_cast<double>(feedback_cache_.motor[u].omega),
+                     static_cast<double>(out.torque[u]),
+                     static_cast<double>(feedback_cache_.motor[u].torque),
+                     static_cast<double>(tgt_d),
+                     static_cast<double>(feedback_cache_.motor[d].position * kRadToDeg),
+                     static_cast<double>(feedback_cache_.motor[d].omega),
+                     static_cast<double>(out.torque[d]),
+                     static_cast<double>(attitude_cache_.YawRad() * kRadToDeg),
+                     static_cast<double>(attitude_cache_.roll),
+                     static_cast<double>(an),
+                     static_cast<double>(friction_cache_.motor[0].omega),
+                     static_cast<double>(friction_cache_.motor[1].omega),
+                     static_cast<double>(friction_cache_.feeder.omega),
+                     static_cast<double>(friction_cache_.motor[0].current),
+                     static_cast<double>(friction_cache_.motor[1].current),
+                     static_cast<double>(friction_cache_.feeder.current),
+                     static_cast<unsigned>(vision_cache_.mode),
+                     static_cast<double>(vision_cache_.yaw * kRadToDeg),
+                     static_cast<double>(vision_cache_.pitch * kRadToDeg));
+    }
 
     if (out.need_retry)
     {
@@ -351,6 +429,22 @@ static void SetSmFf(const debug::VarEntry& entry, double value, void*)
 }
 
 /**
+ * @brief shell 设置抬升/下降时小 yaw 目标停靠角（度 → rad，自动落盘 YAML）
+ */
+static void SetLiftSmallZeroDeg(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetLiftSmallZero(static_cast<float>(value) * kDegToRad);
+}
+
+/**
+ * @brief shell 设置下降（过隧道）时上 pitch 目标 IMU 角（度 → rad，自动落盘 YAML）
+ */
+static void SetLiftUpDeg(const debug::VarEntry&, double value, void*)
+{
+    gimbal_.SetLiftUpTarget(static_cast<float>(value) * kDegToRad);
+}
+
+/**
  * @brief 初始化：各轴参数 + 初始目标（不使能）
  */
 bool thread_init()
@@ -365,6 +459,8 @@ bool thread_init()
         up_ff_lead_ms_ = cfg.pitch_up.ff_lead_s * 1000.0f;
         sm_ff_vel_ = cfg.small_yaw.ff_vel;
         sm_ff_acc_ = cfg.small_yaw.ff_acc;
+        lift_small_zero_deg_ = cfg.lift_small_zero * kRadToDeg;
+        lift_up_deg_         = cfg.lift_up_target * kRadToDeg;
     }
 
     if (!gimbal_.Init(cfg))
@@ -420,7 +516,9 @@ REGISTER_SHELL_VAR_NOTIFY("gimbal_dither_down",      dither_down_,          var_
 REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_vel",        up_ff_vel_,            var_mutex_, SetUpFf,           nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_acc",        up_ff_acc_,            var_mutex_, SetUpFf,           nullptr);
 REGISTER_SHELL_VAR_NOTIFY("gimbal_up_ff_lead_ms",    up_ff_lead_ms_,        var_mutex_, SetUpLeadMs,       nullptr);
-REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_vel",        sm_ff_vel_,            var_mutex_, SetSmFf,           nullptr);
-REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_acc",        sm_ff_acc_,            var_mutex_, SetSmFf,           nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_vel",        sm_ff_vel_,            var_mutex_, SetSmFf,             nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_sm_ff_acc",        sm_ff_acc_,            var_mutex_, SetSmFf,             nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_lift_small_zero_deg", lift_small_zero_deg_, var_mutex_, SetLiftSmallZeroDeg, nullptr);
+REGISTER_SHELL_VAR_NOTIFY("gimbal_lift_up_deg",         lift_up_deg_,         var_mutex_, SetLiftUpDeg,        nullptr);
 
 } // namespace thread::gimbal

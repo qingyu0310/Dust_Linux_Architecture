@@ -38,6 +38,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     exec sudo DUST_OTA="${DUST_OTA:-0}" bash "${BASH_SOURCE[0]}" "$@"
 fi
 
+cd "${ROOT}"
 export DUST_FW_DIR="${ROOT}/firmware"
 export DUST_OTA="${DUST_OTA:-0}"
 exec "${APP}" "$@"

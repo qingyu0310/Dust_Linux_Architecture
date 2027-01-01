@@ -17,7 +17,7 @@
 namespace modules::gimbal
 {
 
-DownPitchCalibTask::StepResult DownPitchCalibTask::Step(const TickContext& ctx, GimbalAxes& axes, TickOutput& out)
+DownPitchCalibTask::StepResult DownPitchCalibTask::Step(const TickContext& ctx, GimbalAxes& axes, TickOutput& out, float small_park)
 {
     static constexpr float kDownSweepRate     = 0.50f;              		// 慢速扫掠速率 rad/s（约 28.6°/s）
     static constexpr float kDownMaxLead       = 0.25f;              		// 目标相对实测最大超前 rad
@@ -67,16 +67,16 @@ DownPitchCalibTask::StepResult DownPitchCalibTask::Step(const TickContext& ctx, 
         phase_       = Phase::WaitSmallYaw;
         timer_       = 0.0f;
         stall_timer_ = 0.0f;
-        DUST_LOG_INF("down_pitch limit calib: start (waiting small_yaw -> 0 deg)");
+        DUST_LOG_INF("down_pitch limit calib: start (waiting small_yaw -> %.2f deg)", static_cast<double>(small_park * kRadToDeg));
     }
 
-    // 标定期间锁死大 yaw、小 yaw 强制归零
+    // 标定期间锁死大 yaw、小 yaw 强制到抬升停靠角
     out.torque[big_yaw]   = axes.big_yaw.Step(ToMotor(ctx.feedback.motor[big_yaw]),
                                               BigYawInput{ ctx.big_joint.position, big_lock_, ctx.big_joint.omega, 0.0f, 0.0f },
                                               ctx.dt);
 
     out.torque[small_yaw] = axes.small_yaw.Step(ToMotor(ctx.feedback.motor[small_yaw]),
-                                                SmallYawInput{ ctx.small_joint.position, 0.0f, ctx.small_joint.omega, 0.0f },
+                                                SmallYawInput{ ctx.small_joint.position, small_park, ctx.small_joint.omega, 0.0f },
                                                 ctx.dt);
 
     if (phase_ == Phase::WaitSmallYaw)
@@ -84,16 +84,18 @@ DownPitchCalibTask::StepResult DownPitchCalibTask::Step(const TickContext& ctx, 
         timer_           += ctx.dt;
         out.torque[down]  = calc_down_drive(target_);
 
-        if (std::fabs(ctx.small_joint.position) <= kSmallZeroBandRad)
+        if (std::fabs(ctx.small_joint.position - small_park) <= kSmallZeroBandRad)
         {
             phase_       = Phase::SeekNeg;
             timer_       = 0.0f;
             stall_timer_ = 0.0f;
-            DUST_LOG_INF("down_pitch limit calib: small_yaw at zero (%.2f deg), seeking lowest stop", static_cast<double>(ctx.small_joint.position * kRadToDeg));
+            DUST_LOG_INF("down_pitch limit calib: small_yaw at park (%.2f deg), seeking lowest stop", static_cast<double>(ctx.small_joint.position * kRadToDeg));
         }
         else if (timer_ >= kSmallZeroTimeout)
         {
-            DUST_LOG_ERR("down_pitch limit calib aborted: small_yaw failed to reach zero (sm_j=%.2f deg)", static_cast<double>(ctx.small_joint.position * kRadToDeg));
+            DUST_LOG_ERR("down_pitch limit calib aborted: small_yaw failed to reach park %.2f deg (sm_j=%.2f deg)",
+                         static_cast<double>(small_park * kRadToDeg),
+                         static_cast<double>(ctx.small_joint.position * kRadToDeg));
             out.torque[down] = calc_down_drive(target_);
             finish_calib(false);
         }
